@@ -100,6 +100,12 @@ final class MacLocalServiceBridge: ObservableObject {
         #endif
     }
 
+    #if os(macOS)
+    var hasExistingLocalInstallation: Bool { controller?.hasExistingLocalInstallation == true }
+
+    func onboardingModel() -> CompanionModel? { controller?.onboardingModel() }
+    #endif
+
     func takeRequest(_ id: UUID) -> ChatRequest? {
         guard request?.id == id else { return nil }
         let pending = request

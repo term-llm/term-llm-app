@@ -56,15 +56,7 @@ signed and notarized since **0.9.94**, the minimum supported version. The app
 never builds or bundles a CLI. The app itself is notarized separately, by CI
 ([Notarized Mac builds](SELF-HOSTED-CI.md#notarized-mac-builds)); app updates use Sparkle and do not replace or restart the managed CLI.
 
-Choose **Set Up term-llm** in **Local Service…**. The app resolves
-`https://github.com/term-llm/term-llm/releases/latest`, selects native hardware
-arm64/amd64 (including under Rosetta), and downloads the versioned Darwin archive
-and `checksums.txt` with an ephemeral, cookie/cache-free session. Before executing
-a candidate it checks the exact archive checksum, extracts only `term-llm`,
-rejects symlinks/special/empty files, and verifies all architectures with strict
-Security-framework validation against identifier `term-llm`, the Developer ID
-Application certificate OIDs and team `B6BAJ46A72`. It checks the semantic version
-and schema-1 service-status smoke test. Failed downloads/validation never promote.
+**Set up on this Mac** downloads the core CLI separately from the app. It verifies the official architecture-specific archive checksum, Developer ID (identifier `term-llm`, team `B6BAJ46A72`), version and service contract before installing. Then choose OpenAI, Anthropic, a custom OpenAI-compatible endpoint, or your existing configuration. Custom endpoints need a base URL and model ID; only loopback endpoints can omit a key. Keys are referenced from owner-only files. **Start service & open Chat** starts the authenticated loopback service without enabling login items. Remote setup doesn’t install the CLI.
 
 ### Managed files and transactions
 

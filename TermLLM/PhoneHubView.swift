@@ -244,7 +244,8 @@ struct PhoneHubView: View {
                             .foregroundStyle(.secondary)
                         Button("Try demo") {
                             do {
-                                let source = try connections.save(name: "Demo", kind: .directNode, address: ServerAddress.demo)
+                                // The built-in demo serves a Hub, not a Direct Node.
+                                let source = try connections.save(name: "Demo", kind: .hub, address: ServerAddress.demo)
                                 onOpenChat(source.id, source.url)
                             } catch { navigationError = error.localizedDescription }
                         }.accessibilityIdentifier("phoneHub.demo")

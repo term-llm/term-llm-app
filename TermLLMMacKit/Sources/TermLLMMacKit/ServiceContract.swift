@@ -221,8 +221,10 @@ public struct ServiceController: Sendable {
     /// Fresh install of an owned loopback service. Bearer auth is explicitly
     /// requested; this app does not rely on core defaults, so a future default
     /// change cannot silently downgrade the connection mode.
-    public func installFresh(authMode: String = "bearer", port: Int? = nil) throws -> CommandResult {
-        var args = ["service", "install", kind, "--yes", "--binary", executable.path, "--"]
+    public func installFresh(authMode: String = "bearer", port: Int? = nil, start: Bool = true) throws -> CommandResult {
+        var args = ["service", "install", kind, "--yes", "--binary", executable.path]
+        if !start { args.append("--no-start") }
+        args.append("--")
         args.append("--auth")
         args.append(authMode)
         if let port { args.append(contentsOf: ["--port", String(port)]) }

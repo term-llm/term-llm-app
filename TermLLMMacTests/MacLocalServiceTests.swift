@@ -21,6 +21,29 @@ final class MacLocalServiceTests: XCTestCase {
         try? FileManager.default.removeItem(at: home)
     }
 
+    // MARK: First run
+
+    func testWelcomeOnlyAdmitsCleanOrPreviouslyStartedLocalSetup() {
+        func show(fixture: Bool = false, dismissed: Bool = false, inProgress: Bool = false,
+                  localSaved: Bool = false, remoteSaved: Bool = false, catalogError: Bool = false,
+                  declinedLocal: Bool = false, installed: Bool = false) -> Bool {
+            MacFirstRunPolicy.shouldShow(isFixture: fixture, dismissed: dismissed, inProgress: inProgress,
+                                        hasConnections: localSaved || remoteSaved, hasRemoteConnections: remoteSaved,
+                                        hasCatalogError: catalogError, declinedLocal: declinedLocal,
+                                        hasLocalInstallation: installed)
+        }
+        XCTAssertTrue(show())
+        XCTAssertTrue(show(inProgress: true, installed: true))
+        XCTAssertTrue(show(inProgress: true, localSaved: true, installed: true))
+        XCTAssertFalse(show(fixture: true))
+        XCTAssertFalse(show(dismissed: true, inProgress: true))
+        XCTAssertFalse(show(inProgress: true, remoteSaved: true))
+        XCTAssertFalse(show(localSaved: true))
+        XCTAssertFalse(show(catalogError: true))
+        XCTAssertFalse(show(declinedLocal: true))
+        XCTAssertFalse(show(installed: true))
+    }
+
     // MARK: Handoff contract
 
     func testHandoffAcceptsOnlyAManagedLoopbackServiceAndACredential() {

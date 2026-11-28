@@ -15,6 +15,19 @@ struct ContentView: View {
     @StateObject private var macServices = MacLocalServiceBridge.shared
     @State private var localServiceTask: Task<Void, Never>?
     @State private var localAttachTask: Task<Void, Never>?
+    #if os(macOS)
+    @AppStorage("mac.onboarding.dismissed", store: HubFixture.defaults) private var macOnboardingDismissed = false
+    @AppStorage("mac.onboarding.inProgress", store: HubFixture.defaults) private var macOnboardingInProgress = false
+    @State private var macFirstLaunchEligible: Bool?
+    @State private var macOnboardingModel: CompanionModel?
+    @State private var showingOnboardingRemote = false
+    @State private var macOpeningLocalChat = false
+
+    private var showsMacOnboarding: Bool {
+        macFirstLaunchEligible == true && !macOnboardingDismissed &&
+        !connections.connections.contains { !$0.isManagedLocalService }
+    }
+    #endif
     @State private var draftURL = ""
     @State private var showingSettings = false
     @State private var voiceTarget = VoiceShortcutTarget.load(from: HubFixture.defaults)
@@ -143,13 +156,38 @@ struct ContentView: View {
         .environment(\.scenePhase, effectiveScenePhase)
         .task {
             if !isFixture { macServices.start() }
+            #if os(macOS)
+            if macFirstLaunchEligible == nil {
+                macFirstLaunchEligible = MacFirstRunPolicy.shouldShow(
+                    isFixture: isFixture, dismissed: macOnboardingDismissed,
+                    inProgress: macOnboardingInProgress, hasConnections: !connections.connections.isEmpty,
+                    hasRemoteConnections: connections.connections.contains { !$0.isManagedLocalService },
+                    hasCatalogError: connections.persistenceError != nil, declinedLocal: connections.localServiceDeclined,
+                    hasLocalInstallation: macServices.hasExistingLocalInstallation)
+                if macFirstLaunchEligible == true && macOnboardingInProgress,
+                   let model = macServices.onboardingModel() {
+                    macOnboardingModel = model
+                    model.verifyCLI()
+                }
+            }
+            #endif
             // A background request can arrive before this view observes changes.
             if let id = macServices.request?.id, let request = macServices.takeRequest(id) {
                 handleLocalServiceRequest(request)
             }
         }
+        #if os(macOS)
+        .sheet(isPresented: $showingOnboardingRemote) {
+            PhoneHubConnectionEditor(connections: connections, source: nil, onDone: dismissMacOnboarding)
+        }
+        #endif
         .alert("Local Service", isPresented: Binding(
-            get: { macServices.error != nil && !showingSettings },
+            get: {
+                #if os(macOS)
+                if showsMacOnboarding { return false }
+                #endif
+                return macServices.error != nil && !showingSettings
+            },
             set: { if !$0 { macServices.error = nil } })) {
                 Button("OK") { macServices.error = nil }
             } message: { Text(macServices.error ?? "") }
@@ -158,6 +196,22 @@ struct ContentView: View {
             handleLocalServiceRequest(request)
         }
     }
+
+    #if os(macOS)
+    private func dismissMacOnboarding() {
+        macOnboardingDismissed = true
+        macOnboardingInProgress = false
+        macOnboardingModel = nil
+    }
+
+    private func startMacOnboarding() {
+        macServices.error = nil
+        guard let model = macServices.onboardingModel() else { return }
+        macOnboardingModel = model
+        macOnboardingInProgress = true
+        model.setUpCLI()
+    }
+    #endif
 
     private func handleLocalServiceRequest(_ request: MacLocalServiceBridge.ChatRequest) {
         if request.open { openManagedLocalChat(request) } else { attachManagedLocalService(request) }
@@ -179,7 +233,16 @@ struct ContentView: View {
                     }
                 } else {
                     #if os(macOS)
-                    workspaceShell(address)
+                    if showsMacOnboarding {
+                        MacFirstRunView(model: macOnboardingModel, onSetUp: startMacOnboarding,
+                                        onRemote: { showingOnboardingRemote = true },
+                                        onDismiss: dismissMacOnboarding,
+                                        clearError: { macServices.error = nil },
+                                        onLocalService: { macServices.showLocalService() },
+                                        handoffError: macServices.error, openingChat: macOpeningLocalChat)
+                    } else {
+                        workspaceShell(address)
+                    }
                     #else
                     if WorkspacePlatform.current.usesWorkspaceChrome {
                         workspaceShell(address)
@@ -311,6 +374,9 @@ struct ContentView: View {
             get: { importedServer != nil }, set: { if !$0 { importedServer = nil } }
         )) {
             Button("Review connection") {
+                #if os(macOS)
+                if showsMacOnboarding { dismissMacOnboarding() }
+                #endif
                 pendingConnectionURL = importedServer
                 importedServer = nil
                 showingSettings = false
@@ -946,19 +1012,29 @@ struct ContentView: View {
         #if os(macOS)
         localAttachTask?.cancel()
         localServiceTask?.cancel()
+        macOpeningLocalChat = true
         localServiceTask = Task { @MainActor in
+            defer { if !Task.isCancelled { macOpeningLocalChat = false } }
             do {
                 let connection = try connections.saveManagedLocalService(address: request.baseURL.absoluteString)
                 aggregate.synchronize(connections.connections.filter { $0.needsKindReview != true })
-                guard let source = aggregate.source(connection.id) else { return }
+                guard let source = aggregate.source(connection.id) else {
+                    macServices.error = "Could not open the local Chat workspace. Try again."
+                    return
+                }
                 // Reopening This Mac with the same verified identity must not
                 // erase its isolated website preferences or retained document.
                 let authenticated = await source.authenticateManagedLocalService(request.token)
                 guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
                 guard authenticated, source.authenticationError == nil, source.browserReady, !source.browserRevoked else {
-                    macServices.error = "Could not authenticate the local service. Check Local Service diagnostics and try again."
+                    if source.authenticationError == HubKeychainBearerStorage.StorageError.failed.localizedDescription {
+                        macServices.error = "The local service is running, but this app couldn’t access the protected Keychain. Use a signed build with Keychain access, then try Open Chat again."
+                    } else {
+                        macServices.error = "The local service is running, but Chat couldn’t finish signing in. Try Open Chat again, or check Local Service diagnostics."
+                    }
                     return
                 }
+                if showsMacOnboarding { dismissMacOnboarding() }
                 showingSettings = false
                 openPhoneChat(connection.id, connection.url)
             } catch {

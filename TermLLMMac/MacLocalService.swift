@@ -109,6 +109,14 @@ final class MacLocalServiceController: NSObject, NSWindowDelegate, NSMenuDelegat
         return model
     }()
 
+    var hasExistingLocalInstallation: Bool { localServicesEnabled }
+
+    func onboardingModel() -> CompanionModel? {
+        guard !preparingForTermination else { return nil }
+        localServicesEnabled = true
+        return model
+    }
+
     func startApplication() {
         guard !applicationStarted else { return }
         applicationStarted = true
