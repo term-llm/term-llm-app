@@ -112,6 +112,15 @@ final class ServiceContractTests: XCTestCase {
         ])
     }
 
+    func testOnboardingCanRegisterWithoutStarting() throws {
+        let runner = FakeCommandRunner()
+        let controller = ServiceController(executable: URL(fileURLWithPath: "/bin/sh"), runner: runner)
+        _ = try controller.installFresh(start: false)
+        XCTAssertEqual(runner.calls.map(\.arguments), [
+            ["service", "install", "web", "--yes", "--binary", "/bin/sh", "--no-start", "--", "--auth", "bearer"]
+        ])
+    }
+
     func testTokenExtractionAcceptsDocumentedShapes() {
         XCTAssertEqual(ServiceController.extractToken("token: abc123\n"), "abc123")
         XCTAssertEqual(ServiceController.extractToken("service token web: abc123\n"), "abc123")

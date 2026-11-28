@@ -253,6 +253,7 @@
 		F10000000000000000000067 /* MacAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000002 /* MacAppDelegate.swift */; };
 		F10000000000000000000068 /* MacWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000003 /* MacWorkspace.swift */; };
 		F10000000000000000000069 /* MacLocalService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000004 /* MacLocalService.swift */; };
+		E14000000000000000000002 /* MacFirstRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E14000000000000000000001 /* MacFirstRunView.swift */; };
 		F1000000000000000000006A /* CompanionModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* CompanionModel.swift */; };
 		F100000000000000000000BF /* PhoneHubAgentsOverview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F100000000000000000000BB /* PhoneHubAgentsOverview.swift */; };
 		F100000000000000000000C0 /* PhoneHubAgentsOverviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F100000000000000000000BD /* PhoneHubAgentsOverviewTests.swift */; };
@@ -626,6 +627,7 @@
 		F10000000000000000000002 /* MacAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppDelegate.swift; sourceTree = "<group>"; };
 		F10000000000000000000003 /* MacWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspace.swift; sourceTree = "<group>"; };
 		F10000000000000000000004 /* MacLocalService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLocalService.swift; sourceTree = "<group>"; };
+		E14000000000000000000001 /* MacFirstRunView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacFirstRunView.swift; sourceTree = "<group>"; };
 		F10000000000000000000005 /* CompanionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionModel.swift; sourceTree = "<group>"; };
 		F100000000000000000000BB /* PhoneHubAgentsOverview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHubAgentsOverview.swift; sourceTree = "<group>"; };
 		F100000000000000000000BD /* PhoneHubAgentsOverviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneHubAgentsOverviewTests.swift; sourceTree = "<group>"; };
@@ -1007,6 +1009,7 @@
 				F10000000000000000000002 /* MacAppDelegate.swift */,
 				F10000000000000000000003 /* MacWorkspace.swift */,
 				F10000000000000000000004 /* MacLocalService.swift */,
+				E14000000000000000000001 /* MacFirstRunView.swift */,
 				F10000000000000000000005 /* CompanionModel.swift */,
 				F10000000000000000000006 /* Info.plist */,
 				F10000000000000000000007 /* TermLLMMac.entitlements */,
@@ -1686,6 +1689,7 @@
 				F10000000000000000000068 /* MacWorkspace.swift in Sources */,
 				F10000000000000000000069 /* MacLocalService.swift in Sources */,
 				AB6F71E068DBED5F020BFE01 /* LocalServiceViewController.swift in Sources */,
+				E14000000000000000000002 /* MacFirstRunView.swift in Sources */,
 				F1000000000000000000006A /* CompanionModel.swift in Sources */,
 				F100000000000000000000BC /* PhoneHubAgentsOverview.swift in Sources */,
 			);

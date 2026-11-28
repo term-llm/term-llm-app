@@ -49,6 +49,8 @@ final class CompanionModel: ObservableObject {
     private var offeredEndpoint: ManagedLoopbackEndpoint?
     private var offeredToken: String?
     private var connectTask: Task<Void, Never>?
+    private var onboardingIsStarting = false
+    @Published private(set) var onboardingProviderSaved = false
 
     let home: URL
     let appVersion: String
@@ -199,7 +201,7 @@ final class CompanionModel: ObservableObject {
         pollTask = nil
     }
 
-    func refresh() async {
+    func refresh(forceTokenProbe: Bool = false) async {
         guard !preparingForTermination else { return }
         activeRefreshes += 1
         defer { activeRefreshes -= 1 }
@@ -250,8 +252,7 @@ final class CompanionModel: ObservableObject {
         if endpoint == nil { token = nil; sessionOutcome = nil }
         syncLoginItem()
         if let status, status.state == .ready, let endpoint,
-           (token == nil || sessionOutcome == nil),
-           Date() >= tokenRetryAfter {
+           forceTokenProbe || (!onboardingIsStarting && (token == nil || sessionOutcome == nil) && Date() >= tokenRetryAfter) {
             await loadToken(endpoint: endpoint, probe: true)
         }
         offerConnectionIfNeeded()
@@ -262,7 +263,7 @@ final class CompanionModel: ObservableObject {
     /// Hands a newly verified address or token to the app; never a credential
     /// that failed the authenticated probe.
     private func offerConnectionIfNeeded() {
-        guard isChatAvailable, let endpoint, let token, let connectLocalServiceHandler,
+        guard !onboardingIsStarting, isChatAvailable, let endpoint, let token, let connectLocalServiceHandler,
               endpoint != offeredEndpoint || token != offeredToken else { return }
         offeredEndpoint = endpoint
         offeredToken = token
@@ -439,6 +440,79 @@ final class CompanionModel: ObservableObject {
 
     // MARK: - Service
 
+    func resetOnboardingProvider() { onboardingProviderSaved = false }
+
+    /// The welcome flow never reconfigures an existing service. A fresh
+    /// service is registered with explicit loopback/bearer settings, then
+    /// started without opting the user in to app or service login items.
+    func startFromOnboarding(provider: LocalProviderSetup) {
+        guard !busy, !preparingForTermination, isManaged, let controller else { return }
+        let supportDirectory = provisioner.supportDirectory
+        let runner = self.runner
+        let saved = onboardingProviderSaved
+        busy = true
+        onboardingIsStarting = true
+        actionError = nil
+        lastAction = "Saving your provider…"
+        Task {
+            defer { busy = false; onboardingIsStarting = false }
+            do {
+                let current = try await perform { try controller.currentStatus() }
+                if current.state == .notInstalled && !current.installed && !current.registered {
+                    if !saved {
+                        try await perform {
+                            try provider.save(executable: controller.executable, supportDirectory: supportDirectory, runner: runner)
+                        }
+                        onboardingProviderSaved = true
+                    }
+                    lastAction = "Installing the local service…"
+                    try await perform {
+                        try Self.requireSuccess(controller.installFresh(start: false))
+                        // A newly written LaunchAgent is enabled by default
+                        // on macOS even though --no-start didn't load it.
+                        try Self.requireSuccess(controller.setAutostart(false))
+                    }
+                } else {
+                    guard current.installed, current.managed, current.auth == "bearer",
+                          current.registered, current.binary == controller.executable.path,
+                          (try? ManagedLoopbackEndpoint.make(from: current).get()) != nil else {
+                        actionError = "A local service already exists. Open Local Service to manage it without changing its settings."
+                        await refresh()
+                        return
+                    }
+                }
+                if !current.running {
+                    lastAction = "Starting the local service…"
+                    try await perform { try Self.requireSuccess(controller.start()) }
+                }
+                lastAction = "Connecting to Chat…"
+                // Retry a starting listener briefly. Explicit opens skip the
+                // background retry deadline, but do not repeatedly prompt if
+                // the system rejected a Keychain read or the token was refused.
+                for attempt in 0..<4 {
+                    guard !preparingForTermination else { return }
+                    await refresh(forceTokenProbe: true)
+                    if isChatAvailable, let endpoint, let token {
+                        deliverLocalChat(endpoint: endpoint, token: token)
+                        return
+                    }
+                    if status?.state == .ready { break }
+                    if attempt < 3 { try await Task.sleep(for: .milliseconds(500)) }
+                }
+                actionError = actionError ?? endpointError ?? "The service isn’t ready for Chat yet. Try again or open Local Service for details."
+            } catch {
+                actionError = error.localizedDescription
+                await refresh()
+            }
+        }
+    }
+
+    nonisolated private static func requireSuccess(_ result: CommandResult) throws {
+        guard result.succeeded else {
+            throw ServiceContractError.commandFailed(status: result.status, message: ServiceController.message(from: result))
+        }
+    }
+
     func installService(port: Int? = nil) {
         guard let controller else {
             actionError = "Select a working term-llm CLI first."
@@ -558,16 +632,14 @@ final class CompanionModel: ObservableObject {
     /// menu-bar item, show why Chat didn't open instead of failing silently.
     func openChat(onFailure: ((String) -> Void)? = nil) {
         Task {
-            tokenRetryAfter = .distantPast
-            await refresh()
+            // A handoff must prove the current credential, not reuse cached
+            // success or wait on the background retry deadline.
+            await refresh(forceTokenProbe: true)
             guard status?.state == .ready, let endpoint else {
                 actionError = endpointError ?? "The local service is not ready for chat yet."
                 onFailure?(actionError ?? "")
                 return
             }
-            // A handoff must prove the current credential, not reuse a cached
-            // success from a previous service run or endpoint.
-            await loadToken(endpoint: endpoint, probe: true)
             guard self.endpoint == endpoint, isChatAvailable, let token else {
                 actionError = actionError ?? sessionOutcome?.description ?? "The local service is not ready for chat yet."
                 onFailure?(actionError ?? "")
@@ -712,9 +784,9 @@ final class CompanionModel: ObservableObject {
                 if !quiet { actionError = error.localizedDescription }
                 lastAction = nil
             }
-            busy = false
             syncLoginItem()
             await refresh()
+            busy = false
         }
     }
 
