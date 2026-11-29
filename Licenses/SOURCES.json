@@ -59,6 +59,21 @@
       ]
     },
     {
+      "id": "webrtc-third-party",
+      "name": "WebRTC third-party components",
+      "version": "M155",
+      "license": "Various open-source licenses (including Apache 2.0 and BSD variants); each component's own text is reproduced verbatim",
+      "source": "https://webrtc.googlesource.com/src",
+      "revision": "5bd86a2f17a35dfc986b87d058f511e45805bd1d",
+      "licenseFile": "Licenses/WebRTC-THIRD-PARTY-LICENSES.txt",
+      "sha256": "fd2ecea910fe8cff572b557e8ec3b85cf85c59e3b126b3a540af97637cbe62cf",
+      "note": "Libraries linked into the WebRTC framework, as found by that commit's tools_webrtc/libs/generate_licenses.py (gn desc --all of //sdk:framework_objc and //sdk:mac_framework_objc with stasel/WebRTC 44f3678 build arguments). Regenerate with scripts/webrtc/generate_webrtc_notices.py",
+      "products": [
+        "term-llm for iOS",
+        "term-llm for macOS"
+      ]
+    },
+    {
       "id": "browser-use-macos-harness",
       "name": "browser-use macOS harness",
       "license": "MIT License, Copyright (c) 2026 Browser Use",

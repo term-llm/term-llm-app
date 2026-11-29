@@ -32,7 +32,7 @@ The M155 release identifies upstream WebRTC commit `5bd86a2f17a35dfc986b87d058f5
 
 `https://webrtc.googlesource.com/src/+/5bd86a2f17a35dfc986b87d058f511e45805bd1d/tools_webrtc/libs/generate_licenses.py`
 
-That generator derives the actual linked target’s dependencies with `gn desc` and collects their pinned license files. The binary archive does **not** contain its generated complete inventory. Therefore this private PR is **not distribution-ready**: before any legal/App Store distribution, reproduce the M155 `framework_objc` build dependency graph using the release’s build arguments, run that exact generator for every shipped slice/target, review the output, and bundle the resulting notices. The source references above are traceability, not a substitute for the generated inventory. This PR does not change signing, provisioning, entitlements, deployment, or service configuration.
+That generator derives the linked target’s dependencies with `gn desc` and collects their pinned license files; the binary archive does not contain that inventory. `scripts/webrtc/generate_webrtc_notices.py` runs the generator’s own inventory against a `webrtc_ios` checkout of that commit, configured with stasel’s M155 build arguments, for `//sdk:framework_objc` (iOS device arm64) and `//sdk:mac_framework_objc` (macOS arm64 and x86_64). The verbatim texts are in `Licenses/WebRTC-THIRD-PARTY-LICENSES.txt` and ship inside both apps through `THIRD-PARTY-NOTICES.txt` ([license distribution](../Licenses/README.md)). Archives also embed the release’s matching `WebRTC.framework.dSYM` so App Store Connect can symbolicate WebRTC crashes (`scripts/webrtc/webrtc_dsym.py`).
 
 ## Validation
 
