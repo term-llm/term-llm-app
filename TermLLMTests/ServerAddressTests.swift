@@ -15,6 +15,7 @@ final class ServerAddressTests: XCTestCase {
     func testPublicDemoAddress() {
         XCTAssertEqual(ServerAddress.parse(ServerAddress.demo)?.absoluteString, ServerAddress.demo)
         XCTAssertEqual(ServerAddress.parse("demo.term-llm.com")?.absoluteString, ServerAddress.demo)
+        XCTAssertEqual(ServerAddress.demoKind, .hub, "demo.term-llm.com serves the Hub API, not direct-node /v1")
         let settings = DeviceToolsSettings(defaults: isolatedDefaults())
         XCTAssertFalse(settings.isEnabled, "device tools are off by default")
     }

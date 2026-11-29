@@ -2,6 +2,9 @@ import Foundation
 
 enum ServerAddress {
     static let demo = "https://demo.term-llm.com/"
+    /// The public demo publishes a static Hub inventory (`/api/nodes`), not the
+    /// direct-node `/v1` API, so it must be saved as a Hub connection.
+    static let demoKind: HubConnection.Kind = .hub
 
     // URLSession’s -1009 doesn’t say whether the internet is down or only
     // this route is unavailable (including a possible privacy restriction).

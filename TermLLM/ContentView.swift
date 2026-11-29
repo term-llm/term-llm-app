@@ -211,7 +211,7 @@ struct ContentView: View {
 
     private func openOnboardingDemo() {
         do {
-            let demo = try connections.save(name: "Demo", kind: .hub, address: ServerAddress.demo)
+            let demo = try connections.save(name: "Demo", kind: ServerAddress.demoKind, address: ServerAddress.demo)
             onboarding.leave()
             openPhoneChat(demo.id, demo.url)
         } catch {
