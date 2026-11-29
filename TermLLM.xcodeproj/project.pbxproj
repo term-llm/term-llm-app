@@ -1094,6 +1094,7 @@
 				000000000000000000000051 /* Resources */,
 				000000000000000000000052 /* Frameworks */,
 				000000000000000000000474 /* Embed Foundation Extensions */,
+				D30000000000000000000001 /* Embed WebRTC dSYM */,
 			);
 			buildRules = (
 			);
@@ -1375,6 +1376,29 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		D30000000000000000000001 /* Embed WebRTC dSYM */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/scripts/webrtc/webrtc_dsym.py",
+				"$(SRCROOT)/TermLLM.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+			);
+			name = "Embed WebRTC dSYM";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DWARF_DSYM_FOLDER_PATH)/WebRTC.framework.dSYM",
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+			shellPath = /bin/sh;
+			shellScript = "# Archives only: App Store Connect needs WebRTC's symbols. See scripts/webrtc/webrtc_dsym.py.\nexec /usr/bin/python3 -I \"${SRCROOT}/scripts/webrtc/webrtc_dsym.py\" embed\n";
+			showEnvVarsInLog = 0;
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
