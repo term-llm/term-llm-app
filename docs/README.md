@@ -28,6 +28,7 @@ and [Mac build/signing notes](MAC-SUPPORT.md) before shipping.
 - [GitHub Actions](SELF-HOSTED-CI.md) — self-hosted checks, test plans, signing and releases.
   Xcode Cloud app workflows are separate; their metadata lives in
   `TermLLM.xcodeproj/xcshareddata/xcodecloud/`.
+- [iOS releases](IOS-RELEASES.md) — TestFlight, build and version numbers, App Store submission and WebRTC symbols.
 - [Push relay](../push-relay/README.md) — encrypted notification delivery and deployment.
 - [Phone Hub verification](PHONE-HUB.md) and [native Hub capture](NATIVE-HUB-CAPTURE.md) — local protocol fixtures and simulator journeys, not live-server proof.
 - [Listen performance](LISTEN-PERFORMANCE.md) — media profiling and verification limits.
