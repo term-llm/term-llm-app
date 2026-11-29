@@ -151,17 +151,55 @@ private struct PlaybackControlSurface: ViewModifier {
 private struct MusicMiniPlayerBar: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var compactLayout = false
+    #if os(macOS)
+    @State private var wideLayout = false
+    @State private var showingNowPlaying = false
+    #endif
     let player: MusicPlayer
     var usesSystemBackground = false
     var onDismiss: () -> Void
     var onOpen: () -> Void
 
+    /// Mac windows wide enough for an always-visible scrubber and volume.
+    private var isWide: Bool {
+        #if os(macOS)
+        wideLayout && !dynamicTypeSize.isAccessibilitySize
+        #else
+        false
+        #endif
+    }
+
+    private var showsSecondaryControls: Bool { !dynamicTypeSize.isAccessibilitySize && !compactLayout }
+
+    /// On the Mac, the song opens Now Playing in place; elsewhere it opens Music.
+    private func openSong() {
+        #if os(macOS)
+        showingNowPlaying.toggle()
+        #else
+        onOpen()
+        #endif
+    }
+
+    private func artwork(_ track: MusicTrack) -> some View {
+        let view = ArtworkView(url: track.artworkURL, size: 42, highlighted: player.isPlaying)
+        #if os(macOS)
+        return view.popover(isPresented: $showingNowPlaying, arrowEdge: .top) {
+            MusicNowPlayingView(player: player) {
+                showingNowPlaying = false
+                onOpen()
+            }
+        }
+        #else
+        return view
+        #endif
+    }
+
     var body: some View {
         if let track = player.nowPlaying {
             HStack(spacing: 0) {
-                Button(action: onOpen) {
+                Button(action: openSong) {
                     HStack(spacing: 12) {
-                        ArtworkView(url: track.artworkURL, size: 42, highlighted: player.isPlaying)
+                        artwork(track)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.title)
                                 .font(.subheadline.weight(.semibold))
@@ -176,9 +214,29 @@ private struct MusicMiniPlayerBar: View {
                     }
                     .contentShape(Rectangle())
                 }
+                #if os(macOS)
+                .frame(maxWidth: isWide ? 360 : .infinity, alignment: .leading)
+                #endif
                 .accessibilityLabel("Music: \(track.title)")
+                #if os(macOS)
+                .accessibilityHint("Shows Now Playing")
+                #else
                 .accessibilityHint("Opens Music")
+                #endif
                 .accessibilityIdentifier("musicMiniPlayerOpen")
+                #if os(macOS)
+                if isWide {
+                    MusicInlineScrubber(player: player)
+                        .padding(.horizontal, 16)
+                        .frame(minWidth: 160, maxWidth: .infinity)
+                    Button { Task { try? await player.previous() } } label: {
+                        Image(systemName: "backward.end.fill")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Previous Song")
+                }
+                #endif
                 Button { Task { await player.togglePlayPause() } } label: {
                     Group {
                         if player.status == .loading {
@@ -194,7 +252,7 @@ private struct MusicMiniPlayerBar: View {
                 }
                 .accessibilityLabel(player.isPlaying ? "Pause Music" : "Play Music")
                 .accessibilityIdentifier("musicMiniPlayerPlayPause")
-                if !dynamicTypeSize.isAccessibilitySize && !compactLayout {
+                if showsSecondaryControls {
                     Button { Task { try? await player.next() } } label: {
                         Image(systemName: "forward.end.fill")
                             .frame(width: 44, height: 44)
@@ -202,6 +260,21 @@ private struct MusicMiniPlayerBar: View {
                     }
                     .accessibilityLabel("Next Song")
                 }
+                #if os(macOS)
+                if showsSecondaryControls {
+                    Divider()
+                        .frame(height: 24)
+                        .padding(.horizontal, 6)
+                    if isWide {
+                        MusicVolumeSlider(showsLoudIcon: false)
+                            .frame(width: 120)
+                            .padding(.trailing, 6)
+                    }
+                    MusicOutputMenu()
+                        .frame(width: 40, height: 44)
+                        .accessibilityIdentifier("musicMiniPlayerOutput")
+                }
+                #endif
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.bold))
@@ -218,6 +291,16 @@ private struct MusicMiniPlayerBar: View {
             .padding(.leading, 14)
             .padding(.trailing, 4)
             .padding(.vertical, 4)
+            #if os(macOS)
+            // Room for the scrubbable bottom edge of the compact bar.
+            .padding(.bottom, isWide ? 0 : 4)
+            .overlay(alignment: .bottom) {
+                if !isWide {
+                    MusicBarProgress(player: player)
+                        .padding(.horizontal, 18)
+                }
+            }
+            #endif
             .modifier(PlaybackControlSurface(usesSystemBackground: usesSystemBackground))
             .padding(.horizontal, 10)
             .padding(.bottom, 4)
@@ -226,6 +309,9 @@ private struct MusicMiniPlayerBar: View {
             .accessibilityAction(named: "Next Song") { Task { try? await player.next() } }
             .accessibilityIdentifier("musicMiniPlayer")
             .onGeometryChange(for: Bool.self) { $0.size.width < 360 } action: { compactLayout = $0 }
+            #if os(macOS)
+            .onGeometryChange(for: Bool.self) { $0.size.width >= 900 } action: { wideLayout = $0 }
+            #endif
             .musicNotices(player)
         }
     }

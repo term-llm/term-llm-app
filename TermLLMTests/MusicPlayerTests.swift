@@ -497,6 +497,42 @@ final class MusicPlayerTests: XCTestCase {
         engine.emit { $0.state = .playing }
         XCTAssertEqual(player.notice?.text, "Saved")
     }
+
+    func testMirrorsDurationAndShareLinkOfTheCurrentSong() async throws {
+        let engine = FakeEngine()
+        let player = MusicPlayer(engine: engine, defaults: isolatedDefaults())
+        try await player.play([track("1"), track("2")])
+        let link = URL(string: "https://music.apple.com/us/song/1")!
+        engine.emit { $0.duration = 213; $0.url = link }
+        XCTAssertEqual(player.duration, 213)
+        XCTAssertEqual(player.shareURL, link)
+
+        engine.emit { $0.current = track("2"); $0.duration = nil; $0.url = nil }
+        XCTAssertNil(player.duration, "a new song must not keep the previous song's length")
+        XCTAssertNil(player.shareURL)
+    }
+
+    func testSeekClampsToTheSongAndRedrawsThePlayhead() async throws {
+        let engine = FakeEngine()
+        let player = MusicPlayer(engine: engine, defaults: isolatedDefaults())
+        try await player.play([track("1")])
+        engine.emit { $0.duration = 200 }
+
+        player.seek(to: 72)
+        player.seek(to: -5)
+        player.seek(to: 900)
+        XCTAssertEqual(engine.seeks, [72, 0, 199.5], "never seek past the end, which would skip the song")
+        XCTAssertEqual(player.seekRevision, 3)
+        XCTAssertEqual(player.playbackTime, 199.5)
+    }
+
+    func testSeekBeforeMusicIsUsedDoesNotCreateThePlayer() {
+        let engine = FakeEngine()
+        let player = MusicPlayer(engine: engine, defaults: isolatedDefaults())
+        player.seek(to: 30)
+        XCTAssertTrue(engine.seeks.isEmpty)
+        XCTAssertEqual(engine.activations, 0)
+    }
 }
 
 @MainActor

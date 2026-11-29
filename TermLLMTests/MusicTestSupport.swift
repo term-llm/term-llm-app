@@ -127,6 +127,14 @@ final class FakeEngine: MusicPlaybackEngine {
 
     func setShuffle(_ enabled: Bool) { snapshot.shuffle = enabled }
 
+    var playbackTime: TimeInterval = 0
+    private(set) var seeks: [TimeInterval] = []
+
+    func seek(to time: TimeInterval) {
+        seeks.append(time)
+        playbackTime = time
+    }
+
     /// Simulates a change from outside the app (lock screen, Music app).
     func emit(_ change: (inout PlaybackSnapshot) -> Void) {
         change(&snapshot)

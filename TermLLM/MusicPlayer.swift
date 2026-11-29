@@ -28,6 +28,13 @@ final class MusicPlayer {
     /// The row a tap is starting, for an immediate spinner.
     private(set) var startingEntryID: UUID?
     private(set) var notice: MusicNotice?
+    /// Length of the current song, when known.
+    private(set) var duration: TimeInterval?
+    /// Apple Music page for the current song, for sharing.
+    private(set) var shareURL: URL?
+    private(set) var largeArtworkURL: URL?
+    /// Bumped by each seek, so a paused playhead redraws without polling.
+    private(set) var seekRevision = 0
 
     /// Runs before this app starts audio (e.g. to end a live voice call).
     @ObservationIgnored var willStartPlayback: (() -> Void)?
@@ -223,6 +230,17 @@ final class MusicPlayer {
         sync()
     }
 
+    /// Where the current song is. Deliberately not observable: only the small
+    /// views that show a playhead read it, on their own timer.
+    var playbackTime: TimeInterval { engine.playbackTime }
+
+    func seek(to time: TimeInterval) {
+        guard connected, nowPlaying != nil else { return }
+        let upper = duration.map { max(0, $0 - 0.5) } ?? .greatestFiniteMagnitude
+        engine.seek(to: min(max(0, time), upper))
+        seekRevision += 1
+    }
+
     func setShuffle(_ enabled: Bool) {
         rememberShuffle(enabled)
         // No attach: an unattached engine ignores this and `load` applies the
@@ -247,6 +265,10 @@ final class MusicPlayer {
         nowPlaying = snapshot.current.map { current in
             current.fillingMissingMetadata(from: queue.first { $0.id == current.id })
         }
+        // Assign only on change: every observed write redraws the bars.
+        if duration != snapshot.duration { duration = snapshot.duration }
+        if shareURL != snapshot.url { shareURL = snapshot.url }
+        if largeArtworkURL != snapshot.largeArtworkURL { largeArtworkURL = snapshot.largeArtworkURL }
         if !queue.isEmpty, snapshot.current != nil, snapshot.shuffle != shuffle { rememberShuffle(snapshot.shuffle) }
         guard status != .loading else { return }
         switch snapshot.state {

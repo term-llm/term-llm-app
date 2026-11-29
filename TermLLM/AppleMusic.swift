@@ -54,6 +54,12 @@ struct PlaybackSnapshot: Equatable, Sendable {
     /// The system player's current song, which may not be one this app queued.
     var current: MusicTrack?
     var shuffle = false
+    /// Length of the current song, when the player knows it.
+    var duration: TimeInterval?
+    /// Apple Music page for the current song, for sharing.
+    var url: URL?
+    /// Artwork large enough for the Mac Now Playing popover.
+    var largeArtworkURL: URL?
 }
 
 @MainActor
@@ -71,6 +77,9 @@ protocol MusicPlaybackEngine: AnyObject {
     func skipToNext() async throws
     func skipToPrevious() async throws
     func setShuffle(_ enabled: Bool)
+    /// Position in the current song. Not observed: read it on a timer while visible.
+    var playbackTime: TimeInterval { get }
+    func seek(to time: TimeInterval)
 }
 
 // MARK: - MusicKit
@@ -311,17 +320,52 @@ final class AppleMusicEngine: MusicPlaybackEngine {
         case .paused, .interrupted: state = .paused
         default: state = .stopped
         }
-        return PlaybackSnapshot(state: state, current: currentTrack,
-                                shuffle: (player.state.shuffleMode ?? .off) != .off)
+        let entry = player.queue.currentEntry
+        let song: Song?
+        if case .song(let item)? = entry?.item { song = item } else { song = nil }
+        var snapshot = PlaybackSnapshot(state: state, current: entry.map { Self.track($0, song: song) },
+                                        shuffle: (player.state.shuffleMode ?? .off) != .off)
+        #if os(macOS)
+        // Only the Mac bar shows a playhead, Share and large artwork.
+        snapshot.duration = song?.duration
+        snapshot.url = song?.url
+        snapshot.largeArtworkURL = entry.flatMap { Self.artworkURL($0, song: song, size: 600) }
+        #endif
+        return snapshot
     }
 
-    private var currentTrack: MusicTrack? {
-        guard let entry = player.queue.currentEntry else { return nil }
-        let song: MusicTrack?
-        if case .song(let item)? = entry.item { song = MusicTrack(song: item) } else { song = nil }
-        return MusicTrack(id: song?.id ?? entry.id, title: entry.title, artist: entry.subtitle, album: nil,
-                          artworkURL: entry.artwork?.url(width: 300, height: 300))
-            .fillingMissingMetadata(from: song)
+    private static func track(_ entry: Player.Queue.Entry, song: Song?) -> MusicTrack {
+        let catalog = song.map(MusicTrack.init(song:))
+        var track = MusicTrack(id: catalog?.id ?? entry.id, title: entry.title, artist: entry.subtitle, album: nil,
+                               artworkURL: artworkURL(entry, song: song, size: 300))
+            .fillingMissingMetadata(from: catalog)
+        #if os(macOS)
+        if !isWeb(track.artworkURL) { track.artworkURL = nil }
+        #endif
+        return track
+    }
+
+    private static func isWeb(_ url: URL?) -> Bool {
+        ["http", "https"].contains(url?.scheme?.lowercased() ?? "")
+    }
+
+    /// The Mac's in-app player vends queue artwork as `musicKit://` URLs that
+    /// only MusicKit's own views can draw. Prefer the catalog song's web
+    /// artwork there; a nil result lets the queued track's artwork fill in.
+    private static func artworkURL(_ entry: Player.Queue.Entry, song: Song?, size: Int) -> URL? {
+        #if os(macOS)
+        let candidates = [song?.artwork?.url(width: size, height: size), entry.artwork?.url(width: size, height: size)]
+        return candidates.lazy.compactMap { $0 }.first { isWeb($0) }
+        #else
+        return entry.artwork?.url(width: size, height: size)
+        #endif
+    }
+
+    var playbackTime: TimeInterval { attached?.playbackTime ?? 0 }
+
+    func seek(to time: TimeInterval) {
+        // Seeking only makes sense once there is a current song to move in.
+        attached?.playbackTime = max(0, time)
     }
 
     func load(_ tracks: [MusicTrack], startingAt index: Int, shuffle: Bool) async throws -> [MusicTrack] {
