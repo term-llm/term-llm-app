@@ -34,4 +34,4 @@ and [Mac build/signing notes](MAC-SUPPORT.md) before shipping.
 - [Computer Use](design/COMPUTER-USE.md) and [desktop/iPad concepts](design/DESKTOP-IPAD.md) — architecture and design references, not app screenshots.
 - [Contain-to-app onboarding](CONTAIN-APP-ONBOARDING.md) — reachability and link-service prerequisites, including work not implemented by this app.
 
-[MIT license](../LICENSE) · [Third-party notices](../THIRD-PARTY-NOTICES.md)
+[Privacy policy](PRIVACY.md) · [MIT license](../LICENSE) · [Third-party notices](../THIRD-PARTY-NOTICES.md)
