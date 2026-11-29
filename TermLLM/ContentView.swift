@@ -13,6 +13,10 @@ struct ContentView: View {
     @StateObject private var connections = HubConnectionStore(defaults: HubFixture.defaults)
     @StateObject private var aggregate = HubAggregateStore()
     @StateObject private var macServices = MacLocalServiceBridge.shared
+    #if os(macOS)
+    @StateObject private var onboarding = MacOnboardingModel()
+    #endif
+    @State private var newConnectionRequest: UUID?
     @State private var localServiceTask: Task<Void, Never>?
     @State private var localAttachTask: Task<Void, Never>?
     @State private var draftURL = ""
@@ -80,10 +84,18 @@ struct ContentView: View {
         // workspace. Render only that generation-checked script, not a cold cache.
         selectedWorkspace?.browserAuthenticationScript
     }
+    private var isOnboardingPresented: Bool {
+        #if os(macOS)
+        onboarding.isPresented
+        #else
+        false
+        #endif
+    }
+
     private var desktopCommandPolicy: DesktopCommandPolicy {
         DesktopCommandPolicy(
             tab: selectedTab,
-            enabled: effectiveScenePhase == .active && !HubFixture.isEnabled && !showingSettings &&
+            enabled: effectiveScenePhase == .active && !HubFixture.isEnabled && !showingSettings && !isOnboardingPresented &&
                 !showingMusic && !showingListen && !showingPlayer && !linkedDevicesPairing.isPresented &&
                 importedServer == nil && !isSigningIn,
             hasSources: !aggregate.sources.isEmpty,
@@ -124,7 +136,8 @@ struct ContentView: View {
     private var chatIsVisible: Bool { HubFixture.isEnabled ? !showingHub : selectedTab == .chat }
     private var phoneHome: some View {
         PhoneHubView(connections: connections, aggregate: aggregate, pendingConnectionURL: $pendingConnectionURL,
-                     isVisible: selectedTab == .agents, onOpenChat: openPhoneChat, onSettings: openSettings)
+                     isVisible: selectedTab == .agents, onOpenChat: openPhoneChat, onSettings: openSettings,
+                     newConnectionRequest: $newConnectionRequest)
     }
 
     @ViewBuilder var body: some View {
@@ -143,6 +156,13 @@ struct ContentView: View {
         .environment(\.scenePhase, effectiveScenePhase)
         .task {
             if !isFixture { macServices.start() }
+            #if os(macOS)
+            if !isFixture {
+                onboarding.presentFirstRun(hasConnections: !connections.connections.isEmpty,
+                                           declinedLocal: connections.localServiceDeclined,
+                                           catalogError: connections.persistenceError != nil)
+            }
+            #endif
             // A background request can arrive before this view observes changes.
             if let id = macServices.request?.id, let request = macServices.takeRequest(id) {
                 handleLocalServiceRequest(request)
@@ -168,7 +188,40 @@ struct ContentView: View {
         return { macServices.showLocalService() }
     }
 
-    private var shellLayout: some View {
+    @ViewBuilder private var shellLayout: some View {
+        #if os(macOS)
+        if onboarding.isPresented && !onboarding.isSettings {
+            MacOnboardingView(model: onboarding, onRemote: openOnboardingConnection,
+                              onDemo: openOnboardingDemo, onLeave: onboarding.leave,
+                              onDiagnostics: { macServices.showLocalService() })
+        } else {
+            workspaceLayout
+        }
+        #else
+        workspaceLayout
+        #endif
+    }
+
+    #if os(macOS)
+    private func openOnboardingConnection() {
+        onboarding.leave()
+        selectTab(.agents)
+        newConnectionRequest = UUID()
+    }
+
+    private func openOnboardingDemo() {
+        do {
+            let demo = try connections.save(name: "Demo", kind: .hub, address: ServerAddress.demo)
+            onboarding.leave()
+            openPhoneChat(demo.id, demo.url)
+        } catch {
+            onboarding.leave()
+            macServices.error = "Couldn’t open the demo connection. Try again from Agents."
+        }
+    }
+    #endif
+
+    private var workspaceLayout: some View {
         VStack(spacing: 0) {
             Group {
                 if HubFixture.isEnabled {
@@ -454,7 +507,7 @@ struct ContentView: View {
                        onLocalService: localServiceAction) { toggle in
             PhoneHubView(connections: connections, aggregate: aggregate, pendingConnectionURL: $pendingConnectionURL,
                          isVisible: selectedTab == .agents, onOpenChat: openPhoneChat, onSettings: openSettings,
-                         usesWorkspaceChrome: true, onToggleSidebar: toggle)
+                         usesWorkspaceChrome: true, onToggleSidebar: toggle, newConnectionRequest: $newConnectionRequest)
         } chat: {
             ZStack {
                 if let url, workspaceChosen {
@@ -950,20 +1003,26 @@ struct ContentView: View {
             do {
                 let connection = try connections.saveManagedLocalService(address: request.baseURL.absoluteString)
                 aggregate.synchronize(connections.connections.filter { $0.needsKindReview != true })
-                guard let source = aggregate.source(connection.id) else { return }
+                guard let source = aggregate.source(connection.id) else {
+                    onboarding.chatFailed("Couldn’t open the This Mac connection. Try again.")
+                    return
+                }
                 // Reopening This Mac with the same verified identity must not
                 // erase its isolated website preferences or retained document.
                 let authenticated = await source.authenticateManagedLocalService(request.token)
                 guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
                 guard authenticated, source.authenticationError == nil, source.browserReady, !source.browserRevoked else {
                     macServices.error = "Could not authenticate the local service. Check Local Service diagnostics and try again."
+                    onboarding.chatFailed("Couldn’t sign in to This Mac. Check Local Service or try again.")
                     return
                 }
                 showingSettings = false
+                onboarding.chatOpened()
                 openPhoneChat(connection.id, connection.url)
             } catch {
                 guard !Task.isCancelled else { return }
                 macServices.error = "Could not add the local service. Check the saved connections and Local Service diagnostics."
+                onboarding.chatFailed("Couldn’t save the This Mac connection. Try again.")
             }
         }
         #endif
@@ -977,8 +1036,17 @@ struct ContentView: View {
 
     @ViewBuilder private var settingsPresentation: some View {
         #if os(macOS)
-        MacSettingsPresentation(onClose: { showingSettings = false }) {
-            settings
+        MacSettingsPresentation(onClose: {
+            if onboarding.isSettings { onboarding.leave() }
+            if !onboarding.isSettings { showingSettings = false }
+        }) {
+            if onboarding.isSettings && onboarding.isPresented {
+                MacOnboardingView(model: onboarding, onRemote: {}, onDemo: {},
+                                  onLeave: onboarding.leave,
+                                  onDiagnostics: { macServices.showLocalService() })
+            } else {
+                settings
+            }
         }
         #else
         settings
@@ -1000,6 +1068,10 @@ struct ContentView: View {
                 }
                 if macServices.isSupported {
                     Section {
+                        #if os(macOS)
+                        Button("Providers", systemImage: "sparkles") { onboarding.presentSettings() }
+                            .accessibilityIdentifier("settings.providers")
+                        #endif
                         Button("Local Service…", systemImage: "desktopcomputer") {
                             macServices.showLocalService()
                         }

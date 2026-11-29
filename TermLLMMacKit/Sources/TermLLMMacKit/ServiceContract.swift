@@ -172,11 +172,13 @@ public struct ServiceController: Sendable {
     public let executable: URL
     public let kind: String
     private let runner: CommandRunning
+    private let environment: [String: String]
 
-    public init(executable: URL, kind: String = "web", runner: CommandRunning) {
+    public init(executable: URL, kind: String = "web", runner: CommandRunning, environment: [String: String] = [:]) {
         self.executable = executable
         self.kind = kind
         self.runner = runner
+        self.environment = environment
     }
 
     public init(executable: URL, kind: String = "web") {
@@ -229,6 +231,13 @@ public struct ServiceController: Sendable {
         return try invoke(args, timeout: 90)
     }
 
+    /// Publish only a new, disabled registration, then explicitly run it for
+    /// this session. `--no-start` alone does not disable a macOS LaunchAgent.
+    public func registerFreshForOnboarding() throws {
+        try requireSuccess(invoke(["service", "install", kind, "--yes", "--binary", executable.path,
+                                   "--register-only", "--", "--auth", "bearer", "--host", "127.0.0.1"], timeout: 90))
+    }
+
     /// Starts without rewriting the login preference (the app exposes that as
     /// its own control).
     public func start() throws -> CommandResult {
@@ -247,6 +256,16 @@ public struct ServiceController: Sendable {
 
     public func setAutostart(_ enabled: Bool) throws -> CommandResult {
         try invoke(["service", "autostart", kind, enabled ? "on" : "off"], timeout: 60)
+    }
+
+    public func autostartEnabled() throws -> Bool {
+        let result = try invoke(["service", "autostart", kind, "status"], timeout: 30)
+        try requireSuccess(result)
+        switch result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "enabled": return true
+        case "disabled": return false
+        default: throw ServiceContractError.invalidJSON("The login preference could not be verified.")
+        }
     }
 
     private struct CapabilityKey: Hashable, Sendable {
@@ -324,8 +343,11 @@ public struct ServiceController: Sendable {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw ServiceContractError.executableUnavailable(executable.path)
         }
+        var childEnvironment = environment
+        childEnvironment["TERM_LLM_NO_PROMPT"] = "1"
+        childEnvironment["TERM_LLM_SKIP_UPDATE_CHECK"] = "1"
         return try runner.run(executable: executable, arguments: arguments,
-                              environment: ["TERM_LLM_NO_PROMPT": "1", "TERM_LLM_SKIP_UPDATE_CHECK": "1"], timeout: timeout)
+                              environment: childEnvironment, timeout: timeout)
     }
 
     public static func message(from result: CommandResult) -> String {

@@ -93,6 +93,13 @@ final class MacLocalServiceBridge: ObservableObject {
         if windowPhase != phase { windowPhase = phase }
     }
 
+    #if os(macOS)
+    func onboardingCompanion() -> CompanionModel? {
+        start()
+        return controller?.onboardingCompanion()
+    }
+    #endif
+
     func showLocalService() {
         #if os(macOS)
         start()

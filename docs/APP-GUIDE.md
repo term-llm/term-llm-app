@@ -1,8 +1,23 @@
 # Using the app
 
+## First run on Mac
+
+On a clean Mac, choose **Set Up on This Mac** to download the signed term-llm
+runtime, then connect one or more providers. Claude Code and the Antigravity
+CLI use their existing local installations and vendor sign-in; ChatGPT / Codex
+and Grok use browser sign-in. Choose a default for new chats independently of
+which providers you enable. You can add providers later in **Settings → Providers**
+and choose a different model in Chat. **Provider Help** links to other provider
+and model configuration options.
+
+**Start & Open term-llm** starts an authenticated, local-only service and opens
+**This Mac** in Chat. **Start the local service at login** is shown before you
+start. It does not enable opening the app at login. **Connect to a Server**,
+**Try Demo**, and **Not Now** do not install or configure the local runtime.
+
 ## Agents and chat
 
-The app opens on **Agents**. Choose an agent to browse its conversations, or
+After setup, the app opens on **Agents**. Choose an agent to browse its conversations, or
 start a new one. The overview shows activity and items needing attention across
 your saved connections. Offline agents are hidden unless **Show offline agents**
 is enabled in **Settings → Connections**.

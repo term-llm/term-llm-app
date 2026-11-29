@@ -57,6 +57,12 @@ final class MacLocalServiceController: NSObject, NSWindowDelegate, NSMenuDelegat
     /// (base URL, bearer credential, open Chat). `open: false` only adds This Mac.
     var onConnection: ((URL, String, Bool) -> Void)?
 
+    func onboardingCompanion() -> CompanionModel {
+        localServicesEnabled = true
+        createStatusItemIfNeeded()
+        return model
+    }
+
     private var localServiceWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var applicationStarted = false

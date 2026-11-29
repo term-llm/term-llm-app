@@ -172,6 +172,59 @@ What this does not protect against: the runner runs as you, so for the few secon
 
 `scripts/ci/test_notarized_mac_build.py` covers the helper against fake Apple and 1Password tools, and `scripts/ci/test_workflows.py` guards the trigger and secret boundaries. Only a run with the real service account shows that 1Password and Apple accept it.
 
+## Local notarized builds for a VM
+
+From a trusted checkout on your Mac, enable 1Password's desktop integration for
+`op` and approve its prompts. The local build uses the existing **Developer ID
+Application** and **App Store Connect notary key** items in the **term-llm CI**
+vault. Pass `--account <account>` to select a 1Password account. Set
+`MACOS_*_REF` environment overrides if you use different secret references. No
+service account, Sparkle credentials, or private deploy credentials are needed.
+
+```sh
+mkdir -p output
+python3 scripts/ci/notarized-mac-build.py build-for-vm --output output/term-llm-vm.zip
+```
+
+The output must end in `.zip`, must not already exist, and its parent directory
+must exist. The command keeps signing material off the SSD in a temporary job
+keychain and RAM disk. It uploads only to Apple's notary service; it does not
+update installed apps, publish to production, or dispatch CI. Do not run it
+alongside release CI under the same macOS user: Xcode's provisioning profile
+directory is shared.
+
+Boot an existing disposable Tart guest with the Tart Guest Agent installed:
+
+```sh
+tart run term-llm-test
+```
+
+Once logged in to the guest desktop, stream the ZIP from a second host terminal
+and install and open the app in the guest's `~/Applications`:
+
+```sh
+tart exec -i term-llm-test /bin/sh -eu -c '
+  dest="$HOME/Applications/term-llm.app"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    echo "Refusing to replace $dest" >&2
+    exit 1
+  fi
+  tmp=$(mktemp -d)
+  trap '\''rm -rf "$tmp"'\'' EXIT
+  cat > "$tmp/term-llm-vm.zip"
+  ditto -x -k "$tmp/term-llm-vm.zip" "$tmp"
+  mkdir -p "$HOME/Applications"
+  mv -n "$tmp/term-llm.app" "$HOME/Applications/"
+  [ ! -e "$tmp/term-llm.app" ] || exit 1
+  open "$dest"
+' < output/term-llm-vm.zip
+```
+
+Prebuilt Tahoe images may have Gatekeeper disabled, and streaming the ZIP does
+not reproduce browser-download quarantine. Treat this as a smoke test; for a
+first-open assessment use a stock macOS VM with Gatekeeper enabled and open a
+quarantined copy from Finder.
+
 ## Sparkle updates
 
 **One-time setup.** Signing secrets and website access must be provisioned

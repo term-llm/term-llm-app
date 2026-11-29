@@ -12,6 +12,22 @@ struct PhoneHubView: View {
     /// Only the Mac/iPad workspace supplies chrome; the phone keeps its native bar.
     var usesWorkspaceChrome = false
     var onToggleSidebar: (() -> Void)? = nil
+    @Binding var newConnectionRequest: UUID?
+
+    init(connections: HubConnectionStore, aggregate: HubAggregateStore,
+         pendingConnectionURL: Binding<URL?>, isVisible: Bool, onOpenChat: @escaping (UUID, URL) -> Void,
+         onSettings: @escaping () -> Void, usesWorkspaceChrome: Bool = false,
+         onToggleSidebar: (() -> Void)? = nil, newConnectionRequest: Binding<UUID?> = .constant(nil)) {
+        self.connections = connections
+        self.aggregate = aggregate
+        self._pendingConnectionURL = pendingConnectionURL
+        self.isVisible = isVisible
+        self.onOpenChat = onOpenChat
+        self.onSettings = onSettings
+        self.usesWorkspaceChrome = usesWorkspaceChrome
+        self.onToggleSidebar = onToggleSidebar
+        self._newConnectionRequest = newConnectionRequest
+    }
     @State private var panel: Panel = .nodes
     /// Offline agents cannot be opened, so they are hidden from the list by
     /// default; the opt-in lives with connection management, not the list.
@@ -223,6 +239,11 @@ struct PhoneHubView: View {
             #if os(macOS)
             closeConnectionDetails()
             #endif
+        }
+        .onChange(of: newConnectionRequest, initial: true) { _, request in
+            guard request != nil else { return }
+            newConnectionRequest = nil
+            editor = Editor(source: nil, address: nil)
         }
         .onChange(of: pendingConnectionURL, initial: true) { _, url in
             guard let url else { return }

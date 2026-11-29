@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -199,6 +200,7 @@ class FakeTools:
             return completed(args, stdout=("\n".join(lines) + "\n").encode())
         if command == "delete-keychain":
             Path(args[-1]).unlink()
+            self.keychains.discard(args[-1])
             self.search = [path for path in self.search if path != args[-1]]
             return completed(args)
         raise AssertionError(f"unexpected security call {args}")
@@ -599,6 +601,78 @@ class AppFixture(TemporaryJob):
             self.app.name: {**shared, "com.apple.developer.aps-environment": "production"},
             self.extension.name: {**shared, "com.apple.security.app-sandbox": True},
         }
+
+
+class VMBuildTests(AppFixture):
+    def build_vm(self):
+        self.output = self.root / "test.zip"
+
+        def run(args, **kwargs):
+            if args[:2] == ["op", "read"]:
+                reference = args[4]
+                self.references.append(reference)
+                self.assertNotIn(build.OP_TOKEN, kwargs["env"])
+                self.assertEqual(args[5:], ["--account", "example"])
+                values = {reference: VALUES[name] for name, reference in build.VM_SECRET_REFERENCES.items()}
+                if self.deny_credentials:
+                    return completed(args, 1, stderr=b"authorization prompt dismissed")
+                return completed(args, stdout=values[reference])
+            if args[0] == "python3":
+                self.assertEqual(Path(args[1]).name, "check-license-notices.py")
+                return completed(args)
+            if args[:2] == ["xcodebuild", "archive"]:
+                self.assertIn("SPARKLE_PUBLIC_ED_KEY=", args)
+                self.assertIn("SPARKLE_FEED_URL=", args)
+                return completed(args)
+            if args[:2] == ["xcodebuild", "-exportArchive"]:
+                destination = Path(args[args.index("-exportPath") + 1]) / build.APP_NAME
+                shutil.copytree(self.app, destination)
+                plist = destination / "Contents/Info.plist"
+                plist.write_bytes(plistlib.dumps({}))
+                return completed(args)
+            return self.tools(args, **kwargs)
+
+        build.build_for_vm(self.output, "example", {build.OP_TOKEN: TOKEN}, run,
+                           profiles_dir=self.profiles_dir, profiles_destination=self.destination,
+                           temp_dir=self.runner_temp, echo=lambda _: None)
+
+    def setUp(self):
+        super().setUp()
+        self.deny_credentials = False
+        self.references = []
+
+    def assert_clean(self):
+        self.assertEqual(self.tools.search, [LOGIN])
+        self.assertFalse(self.tools.devices)
+        self.assertFalse(self.tools.keychains)
+        self.assertFalse(list(self.destination.glob("*.provisionprofile")))
+        self.assertFalse(list(self.runner_temp.glob(f"{build.VM_WORK_PREFIX}*/")))
+
+    def test_notarizes_without_update_or_deploy_credentials(self):
+        self.build_vm()
+        self.assertTrue(self.output.is_file())
+        self.assertEqual(self.references, list(build.VM_SECRET_REFERENCES.values()))
+        self.assertEqual(len(self.tools.commands("xcrun", "notarytool", "submit")), 1)
+        self.assertEqual(len(self.tools.commands("xcrun", "stapler", "validate")), 1)
+        self.assertFalse(self.tools.commands("gh"))
+        self.assert_clean()
+        with self.assertRaisesRegex(ValueError, "unused .zip path"):
+            self.build_vm()
+
+    def test_dismissed_authorization_removes_temporary_state(self):
+        self.deny_credentials = True
+        with self.assertRaisesRegex(build.CommandError, "authorization prompt dismissed"):
+            self.build_vm()
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.tools.commands("xcrun", "notarytool", "submit"))
+        self.assert_clean()
+
+    def test_rejected_notarization_cleans_up_without_packaging(self):
+        self.tools.notary["status"] = "Invalid"
+        with self.assertRaisesRegex(ValueError, "finished as Invalid"):
+            self.build_vm()
+        self.assertFalse(self.output.exists())
+        self.assert_clean()
 
 
 class VerifyTests(AppFixture):

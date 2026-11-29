@@ -17,6 +17,7 @@ import argparse
 import base64
 import binascii
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -25,8 +26,10 @@ import plistlib
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 
 # Also support importlib-based portable tests.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -49,6 +52,7 @@ APP_TARGET = "TermLLMMac"
 DEFAULT_PROFILES_DIR = ROOT / "TermLLMMac" / "DeveloperID"
 XCODE_PROFILES_DIR = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
 WORK_PREFIX = "term-llm-mac-release."
+VM_WORK_PREFIX = "term-llm-mac-vm."
 SECRETS_DIR = "secrets"  # RAM disk mount point inside the work directory
 RAM_DISK_SECTORS = 16384  # 8 MiB
 RAM_DISK_VOLUME = "TermLLMSigning"
@@ -63,6 +67,8 @@ EXPORT_OPTIONS_FILE = "ExportOptions.plist"
 _JOB_SECRETS = re.escape(WORK_PREFIX) + r"[^/]+/" + SECRETS_DIR
 JOB_KEYCHAIN = re.compile(r"/" + _JOB_SECRETS + "/" + re.escape(KEYCHAIN_FILE) + r"$")
 JOB_MOUNT = re.compile(r"^(/dev/disk[0-9]+) on (/.*/" + _JOB_SECRETS + r") \((.*)\)$")
+VM_JOB_MOUNT = re.compile(r"^(/dev/disk[0-9]+) on (/.*/" + re.escape(VM_WORK_PREFIX)
+                          + r"[^/]+/" + SECRETS_DIR + r") \((.*)\)$")
 UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 IDENTITY_LINE = re.compile(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"\n]+)"\s*$')
 NOTARY_TIMEOUT = "45m"
@@ -73,6 +79,14 @@ OP_CONFIG_DIR = "op"  # on the RAM disk, so `op` never writes to the user's conf
 SECRET_NAMES = ("MACOS_SIGN_P12", "MACOS_SIGN_PASSWORD", "MACOS_NOTARY_KEY", "MACOS_NOTARY_KEY_ID",
                 "MACOS_NOTARY_ISSUER_ID", "SPARKLE_PUBLIC_KEY", "SPARKLE_PRIVATE_KEY",
                 "DOWNLOADS_SSH_PRIVATE_KEY", "DOWNLOADS_SSH_KNOWN_HOSTS")
+
+VM_SECRET_REFERENCES = {
+    "MACOS_SIGN_P12": "op://term-llm CI/Developer ID Application/developer-id.p12",
+    "MACOS_SIGN_PASSWORD": "op://term-llm CI/Developer ID Application/password",
+    "MACOS_NOTARY_KEY": "op://term-llm CI/App Store Connect notary key/AuthKey_94WH5NUQB4.p8",
+    "MACOS_NOTARY_KEY_ID": "op://term-llm CI/App Store Connect notary key/key id",
+    "MACOS_NOTARY_ISSUER_ID": "op://term-llm CI/App Store Connect notary key/issuer id",
+}
 
 
 class CommandError(RuntimeError):
@@ -129,6 +143,29 @@ class OnePassword:
         config.mkdir(mode=0o700, exist_ok=True)
         result = _run(self.run, ["op", "read", "--no-newline", "--cache=false", "--config", str(config), reference],
                       env={**self.environ, OP_TOKEN: self.token})
+        if not result.stdout:
+            raise ValueError(f"1Password returned nothing for {name}_REF")
+        return result.stdout
+
+
+class DesktopOnePassword:
+    """Use the user's 1Password desktop authorization, not the CI service account."""
+
+    def __init__(self, environ, account, run):
+        self.environ = {key: value for key, value in environ.items() if not key.startswith("OP_")}
+        self.references = {name: environ.get(f"{name}_REF", default).strip()
+                           for name, default in VM_SECRET_REFERENCES.items()}
+        self.account = account
+        self.run = run
+
+    def read(self, name, _secrets_dir):
+        reference = self.references[name]
+        if not reference.startswith("op://"):
+            raise ValueError(f"{name}_REF must be a 1Password op:// secret reference")
+        args = ["op", "read", "--no-newline", "--cache=false", reference]
+        if self.account:
+            args += ["--account", self.account]
+        result = _run(self.run, args, env=self.environ)
         if not result.stdout:
             raise ValueError(f"1Password returned nothing for {name}_REF")
         return result.stdout
@@ -193,10 +230,10 @@ def save_state(work, state):
 
 # RAM disk ---------------------------------------------------------------------
 
-def job_mounts(run):
-    """Yield (device, mount point, options) for every RAM disk this workflow mounted."""
+def job_mounts(run, pattern=JOB_MOUNT):
+    """Yield (device, mount point, options) for matching signing RAM disks."""
     for line in _text(_run(run, ["mount"]).stdout).splitlines():
-        match = JOB_MOUNT.match(line.strip())
+        match = pattern.match(line.strip())
         if match:
             yield match.group(1), match.group(2), [option.strip() for option in match.group(3).split(",")]
 
@@ -212,7 +249,8 @@ def secrets_directory(work, run):
     state = load_state(work)
     mount_point = state.get("secrets")
     expected = os.path.realpath(mount_point) if mount_point else None
-    for device, mounted, options in job_mounts(run):
+    pattern = VM_JOB_MOUNT if work.name.startswith(VM_WORK_PREFIX) else JOB_MOUNT
+    for device, mounted, options in job_mounts(run, pattern):
         if device == state.get("ramDisk") and os.path.realpath(mounted) == expected:
             if "nobrowse" not in options or "noowners" in options:
                 raise ValueError("The signing RAM disk is not mounted owner-only and hidden")
@@ -338,7 +376,7 @@ def select_identity(output):
     return sha1, name
 
 
-def import_identity(work, certificate, password, run):
+def import_identity(work, certificate, password, run, *, isolate=False):
     """Create the RAM-disk keychain, pipe the .p12 into it and put it on the search list."""
     keychain = secrets_directory(work, run) / KEYCHAIN_FILE
     keychain_password = secrets.token_hex(32)
@@ -355,7 +393,8 @@ def import_identity(work, certificate, password, run):
     _run(run, ["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s",
                "-k", keychain_password, str(keychain)])
 
-    original = without_job_keychains(search_list(run))
+    current = search_list(run)
+    original = current if isolate else without_job_keychains(current)
     state["searchList"] = original
     save_state(work, state)
     set_search_list(run, [str(keychain), *original])
@@ -651,42 +690,53 @@ def unmounted_job_ram_disk(run, device):
             and info.get("TotalSize") == RAM_DISK_SECTORS * 512)
 
 
-def cleanup(work, run, echo=print):
+def cleanup(work, run, echo=print, *, isolate=False):
     """Remove the keychain and its search-list entry, installed profiles, the RAM disk and work directory."""
     state = load_state(work) if work.exists() else {}
+    keychain = state.get("keychain")
     errors = []
     try:
         current = search_list(run)
-        kept = without_job_keychains(current) or without_job_keychains(state.get("searchList", []))
+        if isolate:
+            kept = [path for path in current if path != keychain]
+        else:
+            kept = without_job_keychains(current) or without_job_keychains(state.get("searchList", []))
         if kept and kept != current:
             set_search_list(run, kept)
         elif not kept:
             errors.append("keychain search list would be empty; left unchanged")
     except (CommandError, ValueError) as error:
         errors.append(str(error))
-    keychain = state.get("keychain")
     if keychain and Path(keychain).exists():
         try:
             _run(run, ["security", "delete-keychain", keychain])
         except CommandError as error:
             errors.append(str(error))
     for profile in state.get("installedProfiles", []):
-        Path(profile).unlink(missing_ok=True)
-    # Ejecting destroys the RAM disk's contents, including anything a failed step left there.
+        try:
+            Path(profile).unlink(missing_ok=True)
+        except OSError as error:
+            errors.append(str(error))
     try:
-        devices = [device for device, _, _ in job_mounts(run)]
-        if state.get("ramDisk") and state["ramDisk"] not in devices and unmounted_job_ram_disk(run, state["ramDisk"]):
-            devices.append(state["ramDisk"])
+        pattern = VM_JOB_MOUNT if isolate else JOB_MOUNT
+        mounted = {device: os.path.realpath(path) for device, path, _ in job_mounts(run, pattern)}
+        target = state.get("secrets")
+        devices = [device for device, path in mounted.items() if not isolate or path == target]
+        recorded = state.get("ramDisk")
+        if recorded and recorded not in mounted and unmounted_job_ram_disk(run, recorded):
+            devices.append(recorded)
         for device in devices:
             try:
                 eject(run, device)
             except CommandError as error:
                 errors.append(str(error))
-        if any(True for _ in job_mounts(run)):
+        if any(not isolate or os.path.realpath(path) == target for _, path, _ in job_mounts(run, pattern)):
             errors.append("a signing RAM disk is still mounted")
     except CommandError as error:
         errors.append(str(error))
-    shutil.rmtree(work, ignore_errors=True)
+    # Preserve VM job state if cleanup fails; don't recursively remove an unconfirmed mount.
+    if not isolate or not errors:
+        shutil.rmtree(work, ignore_errors=True)
     if work.exists():
         errors.append(f"could not remove {work}")
     for error in errors:
@@ -694,9 +744,89 @@ def cleanup(work, run, echo=print):
     return not errors
 
 
+# Local test builds ------------------------------------------------------------
+
+def build_for_vm(output, account, environ, run, *, profiles_dir=DEFAULT_PROFILES_DIR,
+                 profiles_destination=XCODE_PROFILES_DIR, temp_dir=None, echo=print):
+    """Build a standalone, notarized test ZIP without production update credentials."""
+    output = Path(os.path.abspath(output))
+    if output.suffix != ".zip" or not output.parent.is_dir() or os.path.lexists(output):
+        raise ValueError("--output must be an unused .zip path in an existing directory")
+    # Serialize local invocations per user; release CI must not run concurrently.
+    temp = Path(temp_dir or tempfile.gettempdir()).resolve()
+    fd = os.open(temp / f"term-llm-mac-vm-{os.getuid()}.lock",
+                 os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another local Developer ID build is in progress") from None
+        if list(job_mounts(run)) or list(job_mounts(run, VM_JOB_MOUNT)):
+            raise ValueError("A signing RAM disk is already mounted; finish or clean up that build first")
+        source = DesktopOnePassword(environ, account, run)
+
+        def run_local(args, **kwargs):
+            if kwargs.get("env") is None:
+                kwargs["env"] = source.environ
+            return run(args, **kwargs)
+
+        work = Path(tempfile.mkdtemp(prefix=VM_WORK_PREFIX, dir=temp))
+        try:
+            secrets_dir = attach_ram_disk(work, run_local)
+            echo("Reading Developer ID signing credentials from 1Password…")
+            certificate = pkcs12_bytes(source.read("MACOS_SIGN_P12", secrets_dir))
+            password = text_secret(source.read("MACOS_SIGN_PASSWORD", secrets_dir), "MACOS_SIGN_PASSWORD")
+            now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+            summaries, installed = install_profiles(profiles_dir, profiles_destination, now, run_local)
+            save_state(work, {**load_state(work), "installedProfiles": installed})
+            sha1, name = import_identity(work, certificate, password, run_local, isolate=True)
+            del certificate, password
+            for summary in summaries.values():
+                if sha1 not in summary["certificates"]:
+                    raise ValueError(f"{summary['name']} does not match the Developer ID certificate")
+            settings = work / SETTINGS_FILE
+            settings.write_text(build_settings(name, summaries, build_number=1), encoding="utf-8")
+            options = work / EXPORT_OPTIONS_FILE
+            options.write_bytes(plistlib.dumps(export_options(sha1, summaries)))
+            archive = work / "term-llm.xcarchive"
+            export = work / "export"
+            _run(run_local, ["python3", str(ROOT / "scripts/check-license-notices.py")])
+            echo("Archiving and exporting the Mac app…")
+            _run(run_local, ["xcodebuild", "archive", "-quiet", "-project", str(ROOT / "TermLLM.xcodeproj"),
+                             "-scheme", "TermLLMMac", "-configuration", "Release",
+                             "-destination", "generic/platform=macOS", "-archivePath", str(archive),
+                             "-derivedDataPath", str(work / "DerivedData"), "-xcconfig", str(settings),
+                             "SWIFT_ACTIVE_COMPILATION_CONDITIONS=", "OTHER_SWIFT_FLAGS=",
+                             "SPARKLE_PUBLIC_ED_KEY=", "SPARKLE_FEED_URL=", "-disableAutomaticPackageResolution"])
+            _run(run_local, ["xcodebuild", "-exportArchive", "-quiet", "-archivePath", str(archive),
+                             "-exportPath", str(export), "-exportOptionsPlist", str(options)])
+            app = export / APP_NAME
+            verify_signature(app, run_local)
+            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+            if info.get("SUPublicEDKey") or info.get("SUFeedURL"):
+                raise ValueError("VM test build must not have an update key or feed")
+            _run(run_local, ["python3", str(ROOT / "scripts/check-license-notices.py"),
+                             "--bundle", str(app), "--bundle", str(app / "Contents/Helpers/term-llm Computer Use.app")])
+            echo("Reading Apple notary credentials from 1Password…")
+            stage_notary_key(work, source, run_local)
+            notarize(app, work, run_local, echo)
+            with tempfile.TemporaryDirectory(prefix=".term-llm-vm-", dir=output.parent) as staging:
+                staged = Path(staging) / output.name
+                _run(run_local, ["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(app), str(staged)])
+                os.link(staged, output)  # Publish the complete ZIP locally without overwriting an existing path.
+        finally:
+            if not cleanup(work, run_local, echo, isolate=True):
+                raise ValueError(f"Signing cleanup failed; inspect {work} before building again")
+    echo(f"VM test build: {output}")
+
+
+def _stop_vm_build(_signum, _frame):
+    raise KeyboardInterrupt
+
+
 def main(argv=None, run=subprocess.run, environ=os.environ):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work-dir", required=True)
+    parser.add_argument("--work-dir", help="CI work directory; not used by build-for-vm")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_command = commands.add_parser("prepare", help="Install profiles, import the identity, write settings")
     prepare_command.add_argument("--build-number", required=True)
@@ -712,8 +842,30 @@ def main(argv=None, run=subprocess.run, environ=os.environ):
     publish_command.add_argument("--repository", required=True)
     publish_command.add_argument("--commit", required=True)
     commands.add_parser("cleanup", help="Remove everything prepare added")
+    local = commands.add_parser("build-for-vm", help="Build and notarize a local ZIP; never publish")
+    local.add_argument("--output", required=True, help="New .zip path in an existing directory")
+    local.add_argument("--account", help="1Password account for desktop authorization")
     options = parser.parse_args(argv)
 
+    if options.command == "build-for-vm":
+        if sys.platform != "darwin":
+            parser.error("build-for-vm requires macOS with Xcode and 1Password")
+        previous = signal.signal(signal.SIGTERM, _stop_vm_build)
+        try:
+            build_for_vm(options.output, options.account, environ, run,
+                         echo=lambda message: print(message, flush=True))
+        except (ValueError, OSError, CommandError, plistlib.InvalidFileException) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            print("VM signing build interrupted", file=sys.stderr)
+            return 130
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        return 0
+
+    if not options.work_dir:
+        parser.error("--work-dir is required for CI commands")
     # Before any child process starts: only `op` may inherit the service account token.
     source = OnePassword(environ, run)
     try:

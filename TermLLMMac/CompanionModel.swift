@@ -182,6 +182,95 @@ final class CompanionModel: ObservableObject {
         return handedOver ? "Handed over — this copy updates itself with `term-llm upgrade`" : "Not set up"
     }
 
+    // MARK: - Guided setup
+
+    func prepareProviderSetup() async throws -> URL {
+        guard !busy, !preparingForTermination else { throw GuidedSetupError.busy }
+        busy = true
+        defer { busy = false }
+        let provisioner = self.provisioner
+        let binary = try await perform {
+            try provisioner.requireManagementEnabled()
+            let installer = ReleaseInstaller(provisioner: provisioner)
+            if let selection = try provisioner.loadSelection().get() {
+                guard selection.source == .release else { throw GuidedSetupError.existing }
+                try installer.verifyManaged()
+            } else {
+                guard !MacOnboardingEligibility.hasForeignInstallation(home: provisioner.home) else {
+                    throw GuidedSetupError.existing
+                }
+                _ = try CLIUpdater(provisioner: provisioner).setUp()
+                try installer.verifyManaged()
+            }
+            return provisioner.managedBinary
+        }
+        startUpdateSchedule()
+        startBackgroundConnect()
+        return binary
+    }
+
+    /// Only a fresh registration or the same already-managed bearer service is
+    /// eligible. Restarting or changing another installation is never implicit.
+    func startGuidedService(binary: URL, atLogin: Bool) async throws {
+        guard !busy, !preparingForTermination else { throw GuidedSetupError.busy }
+        busy = true
+        defer { busy = false }
+        let provisioner = self.provisioner
+        let home = self.home
+        try await perform {
+            guard binary == provisioner.managedBinary else { throw GuidedSetupError.existing }
+            try ReleaseInstaller(provisioner: provisioner).verifyManaged()
+            let service = ServiceController(executable: binary, runner: provisioner.runner,
+                environment: ProviderOnboardingClient.environment(home: home))
+            let before = try service.currentStatus()
+            if before.state == .notInstalled && !before.installed {
+                try service.registerFreshForOnboarding()
+            } else {
+                try Self.checkGuidedOwnership(before, binary: binary)
+            }
+            let registered = try service.currentStatus()
+            try Self.checkGuidedOwnership(registered, binary: binary)
+            if !registered.running || registered.state != .ready {
+                try service.requireSuccess(service.start())
+            }
+            let ready = try service.currentStatus()
+            try Self.checkGuidedOwnership(ready, binary: binary)
+            guard ready.state == .ready else { throw GuidedSetupError.notReady }
+            if try service.autostartEnabled() != atLogin {
+                try service.requireSuccess(service.setAutostart(atLogin))
+            }
+            guard try service.autostartEnabled() == atLogin else { throw GuidedSetupError.notReady }
+        }
+    }
+
+    /// Refresh the running managed service without interrupting work. If the
+    /// installed core cannot reload, let the user choose when to restart it.
+    func reloadGuidedProviders(binary: URL) async -> Bool {
+        guard !busy, !preparingForTermination else { return false }
+        busy = true
+        defer { busy = false }
+        let provisioner = self.provisioner
+        let home = self.home
+        return (try? await perform {
+            guard binary == provisioner.managedBinary else { return false }
+            try ReleaseInstaller(provisioner: provisioner).verifyManaged()
+            let service = ServiceController(executable: binary, runner: provisioner.runner,
+                environment: ProviderOnboardingClient.environment(home: home))
+            let status = try service.currentStatus()
+            if !status.running { return true }
+            try Self.checkGuidedOwnership(status, binary: binary)
+            guard service.supports("reload") else { return false }
+            try service.reload()
+            return true
+        }) ?? false
+    }
+
+    nonisolated private static func checkGuidedOwnership(_ status: ServiceStatus, binary: URL) throws {
+        guard status.installed, status.managed, status.auth == "bearer",
+              status.binary == binary.path, status.state != .unmanaged,
+              case .success = ManagedLoopbackEndpoint.make(from: status) else { throw GuidedSetupError.existing }
+    }
+
     // MARK: - Lifecycle
 
     func startPolling() {
