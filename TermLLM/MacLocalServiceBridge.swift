@@ -12,7 +12,9 @@ final class MacLocalServiceBridge: ObservableObject {
     struct ChatRequest {
         let id = UUID()
         let baseURL: URL
-        let token: String
+        /// nil for a passkey service: This Mac signs in through the browser
+        /// like any other passkey connection. The app never gets a token for it.
+        let token: String?
         /// false: add or refresh This Mac in the background without opening Chat.
         var open = true
     }
@@ -49,9 +51,9 @@ final class MacLocalServiceBridge: ObservableObject {
         #if os(macOS)
         guard controller == nil, !Self.isHostedTestRun else { return }
         let controller = MacLocalServiceController()
-        // Runs only after the managed endpoint and its bearer credential pass
+        // Bearer: runs only after the managed endpoint and its credential pass
         // LocalSessionProbe. The credential stays in memory: never in URLs,
-        // notifications, defaults or logs.
+        // notifications, defaults or logs. Passkey: the verified endpoint only.
         controller.onConnection = { [weak self] baseURL, token, open in
             self?.receive(baseURL: baseURL, token: token, open: open)
         }
@@ -60,7 +62,7 @@ final class MacLocalServiceBridge: ObservableObject {
         #endif
     }
 
-    func receive(baseURL: URL, token: String, open: Bool) {
+    func receive(baseURL: URL, token: String?, open: Bool) {
         guard let request = Self.request(baseURL: baseURL.absoluteString, token: token, open: open) else {
             // Background inclusion stays silent; only Open Chat reports.
             if open { error = "The local service returned an invalid connection." }
@@ -76,10 +78,12 @@ final class MacLocalServiceBridge: ObservableObject {
 
     /// Narrow, testable validation of a handoff. This checks syntax, not
     /// ownership: only the service manager supplies one, after its probe.
-    static func request(baseURL raw: String, token: String, open: Bool) -> ChatRequest? {
-        guard let url = HubConnectionStore.canonicalManagedLocalServiceURL(raw),
-              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !token.contains("\r"), !token.contains("\n") else { return nil }
+    static func request(baseURL raw: String, token: String?, open: Bool) -> ChatRequest? {
+        guard let url = HubConnectionStore.canonicalManagedLocalServiceURL(raw) else { return nil }
+        if let token {
+            guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !token.contains("\r"), !token.contains("\n") else { return nil }
+        }
         return ChatRequest(baseURL: url, token: token, open: open)
     }
 

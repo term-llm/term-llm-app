@@ -77,6 +77,7 @@ public enum CompanionDiagnostics {
                              status: ServiceStatus?,
                              endpoint: ManagedLoopbackEndpoint?,
                              tokenAvailable: Bool,
+                             passkeyAuth: Bool = false,
                              loginItemEnabled: Bool,
                              managedMarkerPresent: Bool,
                              ownership: String = "Not set up",
@@ -177,11 +178,16 @@ public enum CompanionDiagnostics {
                                           detail: "No owned loopback endpoint is available yet."))
         }
 
-        checks.append(DiagnosticCheck(id: "token", title: "Local authentication",
-                                      level: tokenAvailable ? .ok : .warning,
-                                      detail: tokenAvailable
-                                        ? "Bearer credential read from the core's managed store on demand and proven against the protected /v1/capabilities JSON; handed in memory to the full client's isolated connection/credential lifecycle (never a URL or log)."
-                                        : "The local credential could not be read. Open the chat again after the service is ready."))
+        if passkeyAuth {
+            checks.append(DiagnosticCheck(id: "token", title: "Local authentication", level: .ok,
+                                          detail: "Passkey: This Mac signs in through the browser. The app never reads a token for this service."))
+        } else {
+            checks.append(DiagnosticCheck(id: "token", title: "Local authentication",
+                                          level: tokenAvailable ? .ok : .warning,
+                                          detail: tokenAvailable
+                                            ? "Bearer credential read from the core's managed store on demand and proven against the protected /v1/capabilities JSON; handed in memory to the full client's isolated connection/credential lifecycle (never a URL or log)."
+                                            : "The local credential could not be read. Open the chat again after the service is ready."))
+        }
         checks.append(DiagnosticCheck(id: "login-item", title: "Open app at login",
                                       level: loginItemEnabled ? .ok : .info,
                                       detail: loginItemEnabled

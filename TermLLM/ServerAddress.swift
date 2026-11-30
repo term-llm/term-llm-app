@@ -69,4 +69,18 @@ enum ServerAddress {
         return false
         #endif
     }
+
+    /// A passkey session cookie for an `http` server can't be `Secure`. Only
+    /// local-HTTP test hosts and the Mac's own managed loopback service, the
+    /// only HTTP connection a release build can save, may use one.
+    @MainActor
+    static func allowsInsecureSessionCookie(for server: URL) -> Bool {
+        guard server.scheme?.lowercased() == "http", let host = server.host else { return false }
+        if allowsLocalHTTP(host: host) { return true }
+        #if os(macOS)
+        return HubConnectionStore.canonicalManagedLocalServiceURL(server.absoluteString) == server
+        #else
+        return false
+        #endif
+    }
 }

@@ -41,11 +41,12 @@ final class CompanionModel: ObservableObject {
     @Published private(set) var lastRefresh = Date.distantPast
 
     /// In-process handoff into the full client's retained Chat workspace.
-    /// Never persist or URL-encode the credential.
-    var openLocalChatHandler: ((ManagedLoopbackEndpoint, String) -> Void)?
+    /// Never persist or URL-encode the credential. A passkey service has none
+    /// (nil): the client signs in to it through the browser.
+    var openLocalChatHandler: ((ManagedLoopbackEndpoint, String?) -> Void)?
     /// Same handoff without opening Chat: keeps the verified local service in
     /// the app's connections as This Mac. Offered once per address and token.
-    var connectLocalServiceHandler: ((ManagedLoopbackEndpoint, String) -> Void)?
+    var connectLocalServiceHandler: ((ManagedLoopbackEndpoint, String?) -> Void)?
     private var offeredEndpoint: ManagedLoopbackEndpoint?
     private var offeredToken: String?
     private var connectTask: Task<Void, Never>?
@@ -101,9 +102,32 @@ final class CompanionModel: ObservableObject {
             if status.auth == "passkey", status.enrollment == .pending {
                 return .passkeyEnrollmentRequired
             }
+            // Passkey services have no token; the client signs in in the browser.
+            if status.auth == "passkey" { return .ready }
             if token == nil { return .needsAuthentication }
             return .ready
         }
+    }
+
+    /// Passkey services never reveal a token. Once the first passkey is set
+    /// up, This Mac needs only the verified address; sign-in is the browser's.
+    var usesPasskey: Bool { status?.auth == "passkey" }
+
+    /// The core allows passkeys over plain HTTP only at `localhost`, so an
+    /// address such as 127.0.0.1 could never finish a sign-in. Missing or
+    /// unknown enrollment is not proof a passkey exists.
+    var isPasskeyChatAvailable: Bool {
+        guard controller != nil, cliProblems.isEmpty, let status, status.state == .ready,
+              status.auth == "passkey", status.enrollment == .enrolled,
+              endpoint?.host.lowercased() == "localhost" else { return false }
+        return true
+    }
+
+    private var passkeyChatUnavailableReason: String {
+        if status?.enrollment != .enrolled {
+            return "Finish setting up your passkey in the browser, then open Chat again."
+        }
+        return "Passkey sign-in needs the local service at http://localhost. Check its address in Local Service."
     }
 
     var isChatAvailable: Bool {
@@ -336,9 +360,11 @@ final class CompanionModel: ObservableObject {
             endpoint = nil
             statusError = error.localizedDescription
         }
-        if endpoint == nil { token = nil; sessionOutcome = nil }
+        if endpoint == nil || usesPasskey { token = nil; sessionOutcome = nil }
         syncLoginItem()
-        if let status, status.state == .ready, let endpoint,
+        // `service token` only exists for bearer services: asking a passkey
+        // service fails, and that failure isn't a problem to report.
+        if let status, status.state == .ready, !usesPasskey, let endpoint,
            (token == nil || sessionOutcome == nil),
            Date() >= tokenRetryAfter {
             await loadToken(endpoint: endpoint, probe: true)
@@ -351,7 +377,15 @@ final class CompanionModel: ObservableObject {
     /// Hands a newly verified address or token to the app; never a credential
     /// that failed the authenticated probe.
     private func offerConnectionIfNeeded() {
-        guard isChatAvailable, let endpoint, let token, let connectLocalServiceHandler,
+        guard let connectLocalServiceHandler else { return }
+        if isPasskeyChatAvailable, let endpoint {
+            guard endpoint != offeredEndpoint || offeredToken != nil else { return }
+            offeredEndpoint = endpoint
+            offeredToken = nil
+            connectLocalServiceHandler(endpoint, nil)
+            return
+        }
+        guard isChatAvailable, let endpoint, let token,
               endpoint != offeredEndpoint || token != offeredToken else { return }
         offeredEndpoint = endpoint
         offeredToken = token
@@ -654,6 +688,16 @@ final class CompanionModel: ObservableObject {
                 onFailure?(actionError ?? "")
                 return
             }
+            if usesPasskey {
+                guard isPasskeyChatAvailable else {
+                    actionError = passkeyChatUnavailableReason
+                    onFailure?(actionError ?? "")
+                    return
+                }
+                actionError = nil
+                deliverPasskeyChat(endpoint: endpoint)
+                return
+            }
             // A handoff must prove the current credential, not reuse a cached
             // success from a previous service run or endpoint.
             await loadToken(endpoint: endpoint, probe: true)
@@ -672,6 +716,15 @@ final class CompanionModel: ObservableObject {
         guard isChatAvailable, self.endpoint == endpoint, self.token == token else { return }
         if let openLocalChatHandler {
             openLocalChatHandler(endpoint, token)
+        } else {
+            actionError = "The app's Chat workspace is unavailable. Close and reopen Local Service, then try again."
+        }
+    }
+
+    func deliverPasskeyChat(endpoint: ManagedLoopbackEndpoint) {
+        guard isPasskeyChatAvailable, self.endpoint == endpoint else { return }
+        if let openLocalChatHandler {
+            openLocalChatHandler(endpoint, nil)
         } else {
             actionError = "The app's Chat workspace is unavailable. Close and reopen Local Service, then try again."
         }
@@ -727,6 +780,7 @@ final class CompanionModel: ObservableObject {
                                                  status: status,
                                                  endpoint: endpoint,
                                                  tokenAvailable: token != nil,
+                                                 passkeyAuth: usesPasskey,
                                                  loginItemEnabled: loginItemEnabled,
                                                  managedMarkerPresent: provisioner.managedMarkerPresent,
                                                  ownership: ownershipStatus,

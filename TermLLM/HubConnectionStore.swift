@@ -50,7 +50,10 @@ final class HubConnectionStore: ObservableObject {
             connections = doc.connections
             selectedID = doc.selectedID ?? connections.first?.id
         } else if let legacy = defaults.string(forKey: "serverURL"), let url = Self.canonicalURL(legacy) {
-            let source = HubConnection(id: UUID(), name: url.host ?? "Connection", kind: legacyKind ?? .directNode, url: url, needsKindReview: legacyKind == nil ? true : nil)
+            let isDemo = url == Self.canonicalURL(ServerAddress.demo)
+            let kind = isDemo ? ServerAddress.demoKind : legacyKind ?? .directNode
+            let source = HubConnection(id: UUID(), name: url.host ?? "Connection", kind: kind, url: url,
+                                       needsKindReview: legacyKind == nil && !isDemo ? true : nil)
             connections = [source]
             selectedID = source.id
         }
@@ -100,8 +103,20 @@ final class HubConnectionStore: ObservableObject {
                 guard identities.insert("http:\(url.absoluteString)").inserted else { throw ValidationError.corrupt }
             }
             doc.connections[index].url = url
+            if Self.isMisfiledDemo(doc.connections[index]) {
+                doc.connections[index].kind = .hub
+                doc.connections[index].needsKindReview = nil
+            }
         }
         return doc
+    }
+
+    /// Up to 1.0.29, Agents' Try demo saved the public demo as a Direct Node.
+    /// It serves only the Hub API, so that connection could never load. The
+    /// demo has no sign-in, so there is no credential realm to keep apart.
+    static func isMisfiledDemo(_ source: HubConnection) -> Bool {
+        source.kind == .directNode && !source.isManagedLocalService && !source.isLinkedDevices &&
+            source.url == canonicalURL(ServerAddress.demo)
     }
 
     /// The legacy app never persisted role. A bounded public probe may resolve

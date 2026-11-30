@@ -36,6 +36,65 @@ final class MacLocalServiceTests: XCTestCase {
         for token in ["", "   ", "a\nb", "a\rb"] {
             XCTAssertNil(MacLocalServiceBridge.request(baseURL: "http://127.0.0.1:8737/", token: token, open: true))
         }
+        // A passkey service is handed over without any credential.
+        let passkey = MacLocalServiceBridge.request(baseURL: "http://localhost:8080/ui/", token: nil, open: true)
+        XCTAssertEqual(passkey?.baseURL.absoluteString, "http://localhost:8080/ui/")
+        XCTAssertNil(passkey?.token)
+        XCTAssertNil(MacLocalServiceBridge.request(baseURL: "https://example.com/", token: nil, open: true))
+    }
+
+    func testOnlyTheManagedLoopbackServiceMayUseAnInsecureSessionCookie() throws {
+        XCTAssertTrue(ServerAddress.allowsInsecureSessionCookie(for: try XCTUnwrap(URL(string: "http://localhost:8080/ui/"))))
+        for address in ["https://example.com/", "http://example.com/", "http://192.168.1.2:8080/", "http://localhost/"] {
+            XCTAssertFalse(ServerAddress.allowsInsecureSessionCookie(for: try XCTUnwrap(URL(string: address))), address)
+        }
+    }
+
+    /// The URL shape alone is not enough: the per-connection sink accepts a
+    /// non-Secure session cookie only for the flagged This Mac source.
+    func testInsecurePasskeyCookieIsAcceptedOnlyForTheManagedSource() async throws {
+        let url = try XCTUnwrap(URL(string: "http://localhost:8080/ui/"))
+        func cookie(_ value: String) throws -> HTTPCookie {
+            // No `.secure` key: any value there, even "FALSE", makes it Secure.
+            let cookie = try XCTUnwrap(HTTPCookie(properties: [.name: "term_llm_web_session", .value: value,
+                                                               .domain: "localhost", .path: "/ui/"]))
+            XCTAssertFalse(cookie.isSecure)
+            return cookie
+        }
+        let ordinary = HubSourceWorkspace(connection: HubConnection(id: UUID(), name: "Other", kind: .directNode, url: url),
+                                          bearerStorage: HubMemoryBearerStorage(), dataStore: .nonPersistent())
+        defer { ordinary.dispose(removeCredentials: true) }
+        do { try await ordinary.nativeCookieSink(epoch: ordinary.authEpoch)([cookie("x")]); XCTFail("Accepted for an ordinary source") } catch {}
+
+        var connection = HubConnection(id: UUID(), name: "This Mac", kind: .directNode, url: url)
+        connection.managedLocalService = true
+        let managed = HubSourceWorkspace(connection: connection, bearerStorage: HubMemoryBearerStorage(), dataStore: .nonPersistent())
+        defer { managed.dispose(removeCredentials: true) }
+        try await managed.nativeCookieSink(epoch: managed.authEpoch)([cookie("passkey-session")])
+        let imported = await managed.security?.cookies()
+        XCTAssertEqual(imported?.map(\.value), ["passkey-session"])
+    }
+
+    /// A This Mac that switched from token to passkey sign-in drops its old
+    /// bearer; one with no bearer (a passkey session) is left signed in.
+    func testPasskeyHandoffRetiresABearerFromTokenAuth() async throws {
+        var connection = HubConnection(id: UUID(), name: "This Mac", kind: .directNode,
+                                       url: try XCTUnwrap(URL(string: "http://localhost:8080/ui/")))
+        connection.managedLocalService = true
+        let passkey = HubSourceWorkspace(connection: connection, bearerStorage: HubMemoryBearerStorage(), dataStore: .nonPersistent())
+        defer { passkey.dispose(removeCredentials: true) }
+        await passkey.retireManagedLocalBearer()
+        XCTAssertFalse(passkey.browserRevoked, "A passkey session was signed out")
+
+        let storage = HubMemoryBearerStorage()
+        try storage.write("old-bearer", id: connection.id)
+        let retired = HubSourceWorkspace(connection: connection, bearerStorage: storage, dataStore: .nonPersistent())
+        defer { retired.dispose(removeCredentials: true) }
+        await retired.retireManagedLocalBearer()
+        XCTAssertTrue(retired.browserRevoked)
+        try await waitUntil("the bearer is removed") { (try? storage.read(id: connection.id)) == nil }
+        let reloaded = await retired.security?.loadBearer()
+        XCTAssertNil(reloaded)
     }
 
     func testBackgroundInclusionNeverOverridesAPendingOpenChat() throws {
@@ -337,12 +396,80 @@ final class MacLocalServiceTests: XCTestCase {
                        "A handoff must not create a login agent")
     }
 
-    private static func statusJSON(port: UInt16, host: String, auth: String) -> String {
+    /// A passkey service never has a token to read. This Mac is still offered,
+    /// credential-free, once its first passkey is set up.
+    func testPasskeyServiceIsHandedOverWithoutReadingAToken() async throws {
+        let status = home.appendingPathComponent("status.json")
+        let tokenRead = home.appendingPathComponent("token-read")
+        try Self.statusJSON(port: 8080, host: "localhost", auth: "passkey", enrollment: "pending")
+            .write(to: status, atomically: true, encoding: .utf8)
+        let cli = home.appendingPathComponent("fixture-cli")
+        try """
+        #!/bin/sh
+        case "$*" in
+          'service status --json'|'service status web --json') cat '\(status.path)' ;;
+          'service token web') touch '\(tokenRead.path)'; echo 'web uses passkey authentication' >&2; exit 1 ;;
+          *) exit 91 ;;
+        esac
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try DeveloperModeStore(provisioner: CLIProvisioner(home: home)).enable(binary: cli)
+        let model = CompanionModel(home: home, loginService: nil)
+
+        var inclusions: [String?] = []
+        model.connectLocalServiceHandler = { endpoint, offered in
+            XCTAssertEqual(endpoint.baseURL.absoluteString, "http://localhost:8080/ui/")
+            inclusions.append(offered)
+        }
+        var handoffs: [String?] = []
+        model.openLocalChatHandler = { _, offered in handoffs.append(offered) }
+
+        // Until the first passkey exists, there is nothing to sign in with.
+        await model.refresh()
+        XCTAssertTrue(inclusions.isEmpty)
+        XCTAssertFalse(model.isPasskeyChatAvailable)
+        model.openChat()
+        try await waitUntil("the setup refusal (\(model.actionError ?? "nil"))") { model.actionError?.contains("passkey") == true }
+        XCTAssertTrue(handoffs.isEmpty)
+
+        // Unknown enrollment is not proof a passkey exists.
+        try Self.statusJSON(port: 8080, host: "localhost", auth: "passkey", enrollment: "unknown")
+            .write(to: status, atomically: true, encoding: .utf8)
+        await model.refresh()
+        XCTAssertTrue(inclusions.isEmpty)
+        XCTAssertFalse(model.isPasskeyChatAvailable)
+
+        // The core allows HTTP passkeys only at localhost: 127.0.0.1 can't sign in.
+        try Self.statusJSON(port: 8080, host: "127.0.0.1", auth: "passkey", enrollment: "enrolled")
+            .write(to: status, atomically: true, encoding: .utf8)
+        await model.refresh()
+        XCTAssertTrue(inclusions.isEmpty, "A passkey service at 127.0.0.1 was offered")
+        model.openChat()
+        try await waitUntil("the localhost refusal (\(model.actionError ?? "nil"))") { model.actionError?.contains("localhost") == true }
+        XCTAssertTrue(handoffs.isEmpty)
+        XCTAssertFalse(model.diagnostics.checks.contains { $0.id == "token" && $0.level == .warning },
+                       "Passkey diagnostics warned about a missing token")
+
+        try Self.statusJSON(port: 8080, host: "localhost", auth: "passkey", enrollment: "enrolled")
+            .write(to: status, atomically: true, encoding: .utf8)
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(inclusions.count, 1, "Offered once per address")
+        XCTAssertEqual(inclusions.first, .some(nil), "No credential for a passkey service")
+        model.openChat()
+        try await waitUntil("the passkey handoff") { handoffs.count == 1 }
+        XCTAssertEqual(handoffs.first, .some(nil))
+        XCTAssertNil(model.actionError)
+        XCTAssertNil(model.token)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenRead.path), "A passkey service was asked for a token")
+    }
+
+    private static func statusJSON(port: UInt16, host: String, auth: String, enrollment: String = "not_required") -> String {
         """
         {"schema_version": 1, "services": [{"kind": "web", "installed": true, "managed": true,
           "registered": true, "state": "ready", "running": true, "autostart": false,
           "url": "http://\(host):\(port)/ui/", "port": \(port), "base_path": "/ui/", "auth": "\(auth)",
-          "enrollment": "not_required", "healthy": true}]}
+          "enrollment": "\(enrollment)", "healthy": true}]}
         """
     }
 }

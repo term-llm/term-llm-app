@@ -194,7 +194,7 @@ extension LocalServiceSummary {
                 return LocalServiceSummary(tone: pending ? .attention : .ok, title: "Running",
                                            detail: pending ? "Finish passkey setup in your browser to sign in."
                                                            : "\(installed) · signs in with a passkey in your browser",
-                                           secondary: .stopService)
+                                           primary: service.enrollment == .enrolled ? .openChat : nil, secondary: .stopService)
             }
             return LocalServiceSummary(tone: .ok, title: "Running", detail: installed, primary: .openChat, secondary: .stopService)
         }

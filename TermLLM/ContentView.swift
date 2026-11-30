@@ -985,12 +985,17 @@ struct ContentView: View {
             else { return }
             aggregate.synchronize(connections.connections.filter { $0.needsKindReview != true })
             guard !Task.isCancelled, let source = aggregate.source(connection.id), source.isActive else { return }
+            // Passkey: listing This Mac is all; its own Sign In uses the browser.
+            guard let token = request.token else {
+                await source.retireManagedLocalBearer()
+                return
+            }
             let expected = source.authEpoch
-            let unchanged = await source.hasReadyManagedLocalCredential(request.token)
+            let unchanged = await source.hasReadyManagedLocalCredential(token)
             guard !Task.isCancelled, source.isActive, source.authEpoch == expected,
                   aggregate.source(connection.id) === source else { return }
             if unchanged { return }
-            await source.authenticateManagedLocalService(request.token)
+            await source.authenticateManagedLocalService(token)
         }
         #endif
     }
@@ -1007,9 +1012,19 @@ struct ContentView: View {
                     onboarding.chatFailed("Couldn’t open the This Mac connection. Try again.")
                     return
                 }
+                guard let token = request.token else {
+                    // Passkey: Chat asks for the browser sign-in when it needs
+                    // one; a signed-out This Mac offers Sign In on Agents.
+                    await source.retireManagedLocalBearer()
+                    guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
+                    showingSettings = false
+                    onboarding.chatOpened()
+                    openPushOnConnection(connection.id, connection.url)
+                    return
+                }
                 // Reopening This Mac with the same verified identity must not
                 // erase its isolated website preferences or retained document.
-                let authenticated = await source.authenticateManagedLocalService(request.token)
+                let authenticated = await source.authenticateManagedLocalService(token)
                 guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
                 guard authenticated, source.authenticationError == nil, source.browserReady, !source.browserRevoked else {
                     macServices.error = "Could not authenticate the local service. Check Local Service diagnostics and try again."

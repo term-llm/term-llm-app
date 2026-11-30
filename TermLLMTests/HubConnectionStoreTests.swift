@@ -41,6 +41,28 @@ final class HubConnectionStoreTests: XCTestCase {
             XCTAssertEqual(HubConnectionStore(defaults: defaults).selectedID, id)
         }
     }
+    /// 1.0.29 saved Agents' Try demo as a Direct Node, which could never load.
+    func testDemoSavedAsDirectNodeIsRepairedToHubKeepingIdentity() throws {
+        let defaults = defaults()
+        let demo = HubConnection(id: UUID(), name: "Demo", kind: .directNode, url: try XCTUnwrap(URL(string: ServerAddress.demo)))
+        let other = HubConnection(id: UUID(), name: "Mine", kind: .directNode, url: try XCTUnwrap(URL(string: "https://example.com/")))
+        let document = HubConnectionStore.Document(connections: [demo, other], selectedID: demo.id)
+        defaults.set(try JSONEncoder().encode(document), forKey: HubConnectionStore.storageKey)
+
+        let store = HubConnectionStore(defaults: defaults)
+        XCTAssertNil(store.persistenceError)
+        XCTAssertEqual(store.connections.map(\.kind), [.hub, .directNode], "Only the demo changes kind")
+        XCTAssertEqual(store.connections.map(\.id), [demo.id, other.id])
+        XCTAssertEqual(store.selectedID, demo.id)
+        XCTAssertEqual(HubConnectionStore(defaults: defaults).connections.first?.kind, .hub, "The repair is saved")
+    }
+    func testLegacyDemoAddressMigratesAsHub() throws {
+        let defaults = defaults()
+        defaults.set(ServerAddress.demo, forKey: "serverURL")
+        let source = try XCTUnwrap(HubConnectionStore(defaults: defaults).connections.first)
+        XCTAssertEqual(source.kind, .hub)
+        XCTAssertNil(source.needsKindReview)
+    }
     func testAutomaticDetectionSavesHubAndDirectAtTheirMounts() async throws {
         for (role, kind) in [(HubServerRole.hub, HubConnection.Kind.hub), (.direct, .directNode)] {
             let store = HubConnectionStore(defaults: defaults())

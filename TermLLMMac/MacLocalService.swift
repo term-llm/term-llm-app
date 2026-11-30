@@ -12,8 +12,10 @@ import TermLLMMacKit
 ///
 /// A verified local service is handed to the client through `onConnection`
 /// only after the managed loopback endpoint and its bearer credential pass
-/// LocalSessionProbe. The client revalidates it and imports it into its own
-/// isolated connection/credential store; there is no second Chat UI.
+/// LocalSessionProbe. A passkey service is handed over without a credential;
+/// the client signs in to it through the browser. The client revalidates it
+/// and imports it into its own isolated connection/credential store; there is
+/// no second Chat UI.
 @MainActor
 final class MacLocalServiceController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private(set) static weak var active: MacLocalServiceController?
@@ -54,8 +56,9 @@ final class MacLocalServiceController: NSObject, NSWindowDelegate, NSMenuDelegat
         computerUse.cancelTerminationPreparation()
     }
 
-    /// (base URL, bearer credential, open Chat). `open: false` only adds This Mac.
-    var onConnection: ((URL, String, Bool) -> Void)?
+    /// (base URL, bearer credential or nil for passkey, open Chat).
+    /// `open: false` only adds This Mac.
+    var onConnection: ((URL, String?, Bool) -> Void)?
 
     func onboardingCompanion() -> CompanionModel {
         localServicesEnabled = true

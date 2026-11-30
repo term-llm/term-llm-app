@@ -112,7 +112,10 @@ final class NativeLogin: NSObject, ASWebAuthenticationPresentationContextProvidi
             ["term_llm_web_session", "term_llm_hub_session"].contains($0.name) &&
                 $0.domain == server.host && $0.isHTTPOnly &&
                 $0.path == authPath &&
-                ($0.isSecure || (server.scheme == "http" && ServerAddress.allowsLocalHTTP(host: server.host!)))
+                // The managed-loopback exception needs a per-connection sink,
+                // which rechecks the source; never the shared default jar.
+                ($0.isSecure || (server.scheme == "http" && ServerAddress.allowsLocalHTTP(host: server.host!)) ||
+                    (cookieSink != nil && ServerAddress.allowsInsecureSessionCookie(for: server)))
         }) else {
             throw LoginError.invalidResponse
         }

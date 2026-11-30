@@ -61,11 +61,28 @@ final class LocalServiceSummaryTests: XCTestCase {
         XCTAssertEqual(unhealthy.primary, .restartService)
     }
 
-    func testPasskeyServiceHasNoChatButton() {
+    func testPasskeyServicePendingSetupHasNoChatButton() {
         let summary = LocalServiceSummary.make(installed { $0.service = self.service(.ready, auth: "passkey", enrollment: .pending) })
         XCTAssertNil(summary.primary)
         XCTAssertEqual(summary.secondary, .stopService)
         XCTAssertEqual(summary.tone, .attention)
+    }
+
+    /// Chat signs in to a set-up passkey service through the browser.
+    func testPasskeyServiceOffersChat() {
+        let summary = LocalServiceSummary.make(installed { $0.service = self.service(.ready, auth: "passkey", enrollment: .enrolled) })
+        XCTAssertEqual(summary.primary, .openChat)
+        XCTAssertEqual(summary.secondary, .stopService)
+        XCTAssertEqual(summary.tone, .ok)
+        let unknown = LocalServiceSummary.make(installed { $0.service = self.service(.ready, auth: "passkey", enrollment: .unknown) })
+        XCTAssertNil(unknown.primary, "Unknown enrollment isn't proof a passkey exists")
+    }
+
+    func testPasskeyDiagnosticsDoNotWarnAboutAMissingToken() {
+        let report = CompanionDiagnostics.build(appVersion: "1", selection: nil, selectionError: nil, problems: [],
+                                                pathLink: nil, status: nil, endpoint: nil, tokenAvailable: false,
+                                                passkeyAuth: true, loginItemEnabled: false, managedMarkerPresent: false)
+        XCTAssertEqual(report.checks.first { $0.id == "token" }?.level, .ok)
     }
 
     /// A healthy service on a checkout build is reported as running, with Chat;

@@ -308,7 +308,8 @@ final class HubSourceWorkspace: ObservableObject, Identifiable {
             guard !cookies.isEmpty, cookies.allSatisfy({
                 $0.name == expectedName && $0.domain.lowercased() == self.connection.url.host?.lowercased() &&
                     $0.path == self.connection.mountPath &&
-                    ($0.isSecure || (self.connection.url.scheme == "http" && ServerAddress.allowsLocalHTTP(host: self.connection.url.host ?? ""))) &&
+                    ($0.isSecure || (self.connection.url.scheme == "http" &&
+                        (ServerAddress.allowsLocalHTTP(host: self.connection.url.host ?? "") || self.connection.isManagedLocalService))) &&
                     ($0.expiresDate.map { $0 > Date() } ?? true)
             }) else { throw CancellationError() }
             guard let securityEpoch else { throw CancellationError() }
@@ -431,6 +432,22 @@ final class HubSourceWorkspace: ObservableObject, Identifiable {
             }
             authenticationError = error.localizedDescription
             return false
+        }
+    }
+
+    /// This Mac now signs in with a passkey. A bearer saved while it used token
+    /// auth belongs to a retired auth mode: never inject it into Chat again.
+    /// Leaves a passkey session (no bearer) alone.
+    func retireManagedLocalBearer() async {
+        guard active, connection.isManagedLocalService, connection.kind == .directNode,
+              let security, security.active else { return }
+        let expected = authenticationEpoch, securityEpoch = security.epoch
+        guard await security.loadBearer() != nil, active, !Task.isCancelled,
+              authenticationEpoch == expected, security.active, security.epoch == securityEpoch else { return }
+        if browserRevoked {
+            try? security.setBearer(nil)
+        } else {
+            revokeAuthorization(expected: expected)
         }
     }
 
