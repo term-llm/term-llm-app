@@ -76,14 +76,14 @@ struct HubKeychainBearerStorage: HubBearerStorage {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else { throw StorageError.failed }
+              let token = String(data: data, encoding: .utf8) else { throw StorageError(status) }
         return token
     }
     func write(_ token: String?, id: UUID) throws {
         let query = query(id)
         guard let token else {
             let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError.failed }
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw StorageError(status) }
             return
         }
         let attributes: [String: Any] = [kSecValueData as String: Data(token.utf8),
@@ -92,12 +92,24 @@ struct HubKeychainBearerStorage: HubBearerStorage {
         if status == errSecItemNotFound {
             var item = query
             item.merge(attributes) { _, new in new }
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw StorageError.failed }
-        } else if status != errSecSuccess { throw StorageError.failed }
+            let added = SecItemAdd(item as CFDictionary, nil)
+            guard added == errSecSuccess else { throw StorageError(added) }
+        } else if status != errSecSuccess { throw StorageError(status) }
     }
-    enum StorageError: LocalizedError {
+    enum StorageError: LocalizedError, Equatable {
         case failed
-        var errorDescription: String? { "Could not access this connection’s protected credential storage." }
+        /// An unsigned (ad-hoc) build has no Keychain entitlement. Nothing in
+        /// the app can fix that, so say so instead of offering sign-in again.
+        case unsignedBuild
+
+        init(_ status: OSStatus) { self = status == errSecMissingEntitlement ? .unsignedBuild : .failed }
+
+        var errorDescription: String? {
+            switch self {
+            case .failed: "Could not access this connection’s protected credential storage."
+            case .unsignedBuild: "This build isn’t signed, so it can’t use the Keychain. Run a signed build to sign in."
+            }
+        }
     }
 }
 

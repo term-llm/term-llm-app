@@ -272,11 +272,14 @@ current Mac build.
 # lifecycle, menu-bar item, Local Service view, authenticated handoff with a
 # temporary home, synthetic CLI and loopback HTTP fixture; no real service)
 xcodebuild test -project TermLLM.xcodeproj -scheme TermLLMMac \
-  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO -only-testing:TermLLMMacTests
+  -destination 'platform=macOS' -derivedDataPath output/mac-compile-check \
+  CODE_SIGNING_ALLOWED=NO -only-testing:TermLLMMacTests
 
-# Full Mac app (unsigned development compilation)
+# Full Mac app (unsigned compile check; kept out of the default DerivedData so
+# it never replaces a signed build — see MAC-SUPPORT.md)
 xcodebuild build -project TermLLM.xcodeproj -scheme TermLLMMac \
-  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
+  -destination 'platform=macOS' -derivedDataPath output/mac-compile-check \
+  CODE_SIGNING_ALLOWED=NO
 ```
 
 The Mac app links `TermLLMMacKit` directly; there is no plug-in bundle or CLI

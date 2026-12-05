@@ -34,6 +34,13 @@ final class HubConnectionSecurityTests: XCTestCase {
         XCTAssertEqual(remaining.map(\.value), ["nested-session"])
         b.dispose(removeCredentials: true)
     }
+    /// An unsigned build's -34018 must say why, not just "sign-in failed".
+    func testMissingKeychainEntitlementNamesUnsignedBuild() {
+        typealias StorageError = HubKeychainBearerStorage.StorageError
+        XCTAssertEqual(StorageError(errSecMissingEntitlement), .unsignedBuild)
+        XCTAssertEqual(StorageError(errSecInteractionNotAllowed), .failed)
+        XCTAssertTrue(StorageError.unsignedBuild.localizedDescription.contains("isn’t signed"))
+    }
     func testStaleCookieSinkCannotWriteAfterConnectionRemoval() async throws {
         let source = connection("/old/")
         let security = HubConnectionSecurity(connection: source, bearerStorage: HubMemoryBearerStorage(), dataStore: .nonPersistent())
