@@ -182,6 +182,8 @@ struct PhoneHubAgentsOverview: View {
     let navigationError: String?
     /// Opens a server-supplied path for one agent; the owner validates it.
     let onOpen: (String, HubConnection, String) -> Void
+    /// Pushes an agent's page; the owner's stack only accepts its own route type.
+    let onShowAgent: (PhoneHubAgentRoute) -> Void
     let onShowAttention: () -> Void
 
     var body: some View {
@@ -203,6 +205,7 @@ struct PhoneHubAgentsOverview: View {
                         PhoneHubAgentHome(summary: agent, attention: Self.attention(attention, for: agent),
                                           aggregate: aggregate, isVisible: isVisible,
                                           onOpen: { onOpen($0, agent.source, agent.node.id) },
+                                          onShowAgent: { onShowAgent(agent.route) },
                                           onShowAttention: onShowAttention)
                             // An edited endpoint is a new source identity: start over.
                             .id(PhoneHubAgentHome.Identity(route: agent.route,
@@ -210,7 +213,8 @@ struct PhoneHubAgentsOverview: View {
                     }
                 case .fleet:
                     PhoneHubAgentFleet(summaries: summaries, attention: { Self.attention(attention, for: $0) },
-                                       onOpen: { agent, path in onOpen(path, agent.source, agent.node.id) })
+                                       onOpen: { agent, path in onOpen(path, agent.source, agent.node.id) },
+                                       onShowAgent: { onShowAgent($0.route) })
                 case nil:
                     EmptyView()
                 }
@@ -251,6 +255,7 @@ private struct PhoneHubAgentHome: View {
     @ObservedObject var aggregate: HubAggregateStore
     let isVisible: Bool
     let onOpen: (String) -> Void
+    let onShowAgent: () -> Void
     let onShowAttention: () -> Void
     /// The agent's first page of history: pins and recent conversations.
     @StateObject private var model: PhoneHubAgentSessions
@@ -258,12 +263,14 @@ private struct PhoneHubAgentHome: View {
     private static let listLimit = 5
 
     init(summary: PhoneHubAgentSummary, attention: [PhoneHubAttention], aggregate: HubAggregateStore,
-         isVisible: Bool, onOpen: @escaping (String) -> Void, onShowAttention: @escaping () -> Void) {
+         isVisible: Bool, onOpen: @escaping (String) -> Void, onShowAgent: @escaping () -> Void,
+         onShowAttention: @escaping () -> Void) {
         self.summary = summary
         self.attention = attention
         self.aggregate = aggregate
         self.isVisible = isVisible
         self.onOpen = onOpen
+        self.onShowAgent = onShowAgent
         self.onShowAttention = onShowAttention
         _model = StateObject(wrappedValue: PhoneHubAgentSessions(source: aggregate.source(summary.source.id), nodeID: summary.node.id))
     }
@@ -349,7 +356,7 @@ private struct PhoneHubAgentHome: View {
     }
 
     @ViewBuilder private var actionButtons: some View {
-        NavigationLink(value: summary.route) {
+        Button(action: onShowAgent) {
             Text("All conversations").lineLimit(1)
         }
         .buttonStyle(.bordered)
@@ -447,7 +454,7 @@ private struct PhoneHubAgentHome: View {
                                     emphasized: row.unseen) { open(row) }
                     .accessibilityIdentifier("phoneHub.overview.recent.\(row.id)")
             }
-            NavigationLink(value: summary.route) {
+            Button(action: onShowAgent) {
                 HStack(spacing: 6) {
                     Text(summary.conversationCount.map { String(localized: "Show all \($0.value) \($0.caption)") }
                          ?? String(localized: "Show all conversations"))
@@ -483,6 +490,7 @@ private struct PhoneHubAgentFleet: View {
     let summaries: [PhoneHubAgentSummary]
     let attention: (PhoneHubAgentSummary) -> [PhoneHubAttention]
     let onOpen: (PhoneHubAgentSummary, String) -> Void
+    let onShowAgent: (PhoneHubAgentSummary) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -494,7 +502,8 @@ private struct PhoneHubAgentFleet: View {
                     PhoneHubAgentCard(summary: agent,
                                       highlights: PhoneHubAgentSummary.highlights(node: agent.node, attention: attention(agent),
                                                                                   limit: PhoneHubAgentCard.rowCount),
-                                      onOpen: { onOpen(agent, $0) })
+                                      onOpen: { onOpen(agent, $0) },
+                                      onShowAgent: { onShowAgent(agent) })
                 }
             }
         }
@@ -526,6 +535,7 @@ private struct PhoneHubAgentCard: View {
     let summary: PhoneHubAgentSummary
     let highlights: [PhoneHubAgentHighlight]
     let onOpen: (String) -> Void
+    let onShowAgent: () -> Void
     private var nodeID: String { "phoneHub.node.\(summary.source.id.uuidString).\(summary.node.id)" }
 
     var body: some View {
@@ -623,7 +633,7 @@ private struct PhoneHubAgentCard: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            NavigationLink(value: summary.route) {
+            Button(action: onShowAgent) {
                 HStack(spacing: 4) {
                     Text("Open")
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
