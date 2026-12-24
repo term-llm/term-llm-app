@@ -373,63 +373,68 @@ struct MiniPlayerBar: View {
         }
     }
 
-    var body: some View {
-        if let item = player.current {
-            HStack(spacing: 0) {
-                Button(action: onOpen) {
-                    openLabel(item)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+    /// Kept out of `body`: together they exceed the Swift type checker's budget.
+    private func controls(_ item: ListenItem) -> some View {
+        HStack(spacing: 0) {
+            Button(action: onOpen) {
+                openLabel(item)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Now playing: \(item.title)")
+            .accessibilityHint("Opens the player")
+            .accessibilityIdentifier("miniPlayerOpen")
+            if showsInlineSkips {
+                Button { Task { await player.skip(by: -SystemNowPlaying.skipBack) } } label: {
+                    Image(systemName: "gobackward.15").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                .accessibilityLabel("Now playing: \(item.title)")
-                .accessibilityHint("Opens the player")
-                .accessibilityIdentifier("miniPlayerOpen")
-                if showsInlineSkips {
-                    Button { Task { await player.skip(by: -SystemNowPlaying.skipBack) } } label: {
-                        Image(systemName: "gobackward.15").frame(width: 44, height: 44).contentShape(Rectangle())
+                .accessibilityLabel("Back 15 seconds")
+            }
+            Button { Task { await player.togglePlayPause() } } label: {
+                Group {
+                    if player.status == .loading || player.buffering {
+                        ProgressView()
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .contentTransition(.symbolEffect(.replace))
                     }
-                    .accessibilityLabel("Back 15 seconds")
                 }
-                Button { Task { await player.togglePlayPause() } } label: {
-                    Group {
-                        if player.status == .loading || player.buffering {
-                            ProgressView()
-                        } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .contentTransition(.symbolEffect(.replace))
-                        }
-                    }
-                    .font(.title3)
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            .accessibilityIdentifier("miniPlayerPlayPause")
+            if showsInlineSkips {
+                Button { Task { await player.skip(by: SystemNowPlaying.skipForward) } } label: {
+                    Image(systemName: "goforward.30").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Forward 30 seconds")
+            }
+            Button {
+                withAnimation(.snappy) {
+                    if let onDismiss { onDismiss() } else { player.stop() }
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(.secondary.opacity(0.15), in: Circle())
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
-                }
-                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-                .accessibilityIdentifier("miniPlayerPlayPause")
-                if showsInlineSkips {
-                    Button { Task { await player.skip(by: SystemNowPlaying.skipForward) } } label: {
-                        Image(systemName: "goforward.30").frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Forward 30 seconds")
-                }
-                Button {
-                    withAnimation(.snappy) {
-                        if let onDismiss { onDismiss() } else { player.stop() }
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(.secondary.opacity(0.15), in: Circle())
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(onDismiss == nil ? "Close player" : "Hide Podcast player")
-                .accessibilityHint(onDismiss == nil
-                    ? "Stops playback. The episode keeps its place in Up Next."
-                    : "Hides the panel without stopping playback.")
-                .accessibilityIdentifier("miniPlayerClose")
             }
+            .accessibilityLabel(onDismiss == nil ? "Close player" : "Hide Podcast player")
+            .accessibilityHint(onDismiss == nil
+                ? "Stops playback. The episode keeps its place in Up Next."
+                : "Hides the panel without stopping playback.")
+            .accessibilityIdentifier("miniPlayerClose")
+        }
+    }
+
+    var body: some View {
+        if let item = player.current {
+            controls(item)
             .buttonStyle(.plain)
             .font(.body.weight(.medium))
             .padding(.leading, isTabAccessory ? 20 : usesSystemBackground ? 12 : 14)
