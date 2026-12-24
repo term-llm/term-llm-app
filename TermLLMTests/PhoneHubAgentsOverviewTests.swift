@@ -311,7 +311,7 @@ final class PhoneHubAgentsOverviewSnapshotTests: XCTestCase {
     private func page(_ aggregate: HubAggregateStore) -> some View {
         NavigationStack {
             PhoneHubAgentsOverview(aggregate: aggregate, nodes: aggregate.nodes, isVisible: true, navigationError: nil,
-                                   onOpen: { _, _, _ in }, onShowAttention: {})
+                                   onOpen: { _, _, _ in }, onShowAgent: { _ in }, onShowAttention: {})
         }
     }
 

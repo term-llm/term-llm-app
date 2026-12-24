@@ -110,6 +110,7 @@ struct PhoneHubView: View {
                     PhoneHubAgentsOverview(aggregate: aggregate, nodes: visibleNodes, isVisible: isVisible,
                                            navigationError: navigationError,
                                            onOpen: { path, source, nodeID in open(path, source: source, nodeID: nodeID) },
+                                           onShowAgent: { path.append(.agent($0)) },
                                            onShowAttention: { panel = .attention })
                 } else {
                     rootList
