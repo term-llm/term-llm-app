@@ -76,7 +76,7 @@ struct ListenView: View {
             #if os(iOS)
             if player.canOfferLivePlayback {
                 Section {
-                    Toggle("Keep Live connected", isOn: Binding(get: { player.keepsLiveConnected }, set: { enabled in
+                    Toggle("Pause when I speak", isOn: Binding(get: { player.keepsLiveConnected }, set: { enabled in
                         if enabled {
                             checkingLive = true
                             Task {
@@ -92,7 +92,13 @@ struct ListenView: View {
                     .disabled(checkingLive)
                     .accessibilityIdentifier("podcastsKeepLive")
                 } footer: {
-                    Text("Experimental · This call only. Your microphone stays on. Use headphones so Live doesn’t hear the podcast. Tap Talk to pause and Play to resume.")
+                    Text("For this Live call only. Your mic stays on. Use headphones so Live doesn’t hear the podcast. Speak to pause, then say “resume the podcast”.")
+                }
+            }
+            if let notice = player.notice {
+                Section {
+                    Label(notice, systemImage: "exclamationmark.triangle.fill").font(.subheadline)
+                    Button("OK") { player.dismissNotice() }
                 }
             }
             #endif

@@ -327,7 +327,7 @@ final class ListenViewRenderingTests: XCTestCase {
             NavigationStack { ListenView(listen: listen, embedded: true) }
             MiniPlayerBar(listen: listen) {}
         }
-        try await render(panel, named: "live-podcast-talk")
+        try await render(panel, named: "live-podcast-hands-free")
         player.pause()
         try await render(panel, named: "live-podcast-resume")
     }

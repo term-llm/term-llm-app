@@ -16,7 +16,13 @@ final class ListenPlayer {
     static let rateKey = "listen.rate"
     static let currentKey = "listen.current"
 
-    private(set) var status: Status = .idle
+    private(set) var status: Status = .idle {
+        didSet {
+            #if os(iOS)
+            if keepsLiveConnected { updateSpeechMonitor() }
+            #endif
+        }
+    }
     /// The item shown in the mini player; it survives app restarts (paused).
     private(set) var currentID: UUID?
     private(set) var position: TimeInterval = 0
@@ -101,15 +107,20 @@ final class ListenPlayer {
         didSet { engine.alongsideLive = keepsLiveConnected }
     }
     #if os(iOS)
-    private var captures: [UUID: @MainActor () async -> Bool] = [:]
+    private struct Capture {
+        let mic: LivePodcastMic?
+        let isLive: @MainActor () async -> Bool
+    }
+    private var captures: [UUID: Capture] = [:]
+    @ObservationIgnored private var speechMonitor: LivePodcastMic?
     var canOfferLivePlayback: Bool { captures.count == 1 }
 
     /// One grant belongs to one uninterrupted WebKit microphone capture. No
     /// persistence, no automatic opt-in and no ambiguous multi-window owner.
-    func addCapture(isLive: @escaping @MainActor () async -> Bool) -> UUID {
+    func addCapture(mic: LivePodcastMic? = nil, isLive: @escaping @MainActor () async -> Bool) -> UUID {
         disableLivePlayback()
         let id = UUID()
-        captures[id] = isLive
+        captures[id] = Capture(mic: mic, isLive: isLive)
         return id
     }
 
@@ -119,17 +130,35 @@ final class ListenPlayer {
     }
 
     func enableLivePlayback() async -> Bool {
-        guard canOfferLivePlayback, let (id, isLive) = captures.first, !isPlaying,
-              await isLive(), !Task.isCancelled, canOfferLivePlayback, captures[id] != nil,
+        guard canOfferLivePlayback, let (id, capture) = captures.first, !isPlaying,
+              await capture.isLive(), !Task.isCancelled, canOfferLivePlayback, captures[id] != nil,
               !isPlaying else { return false }
+        speechMonitor = capture.mic
         keepsLiveConnected = true
         return true
     }
 
     func disableLivePlayback() {
         guard keepsLiveConnected else { return }
+        speechMonitor?.cancel()
+        speechMonitor = nil
         pause() // Also invalidates a load or pending interruption resume.
         keepsLiveConnected = false
+    }
+
+    private func updateSpeechMonitor() {
+        guard isPlaying else { speechMonitor?.cancel(); return }
+        // A new load supersedes the previous episode, even without a pause.
+        if status == .loading { speechMonitor?.cancel() }
+        speechMonitor?.watch { [weak self] heardSpeech in
+            guard let self, self.keepsLiveConnected, self.isPlaying else { return }
+            if heardSpeech {
+                self.pause()
+            } else {
+                self.disableLivePlayback()
+                self.notice = "Podcast paused. Live speech detection stopped. Turn on “Pause when I speak” again before resuming to keep the call connected."
+            }
+        }
     }
     #endif
 
@@ -464,7 +493,7 @@ final class ListenPlayer {
               item.download == .downloaded else { return false }
         let attempt = generation
         let source = await sources(item)
-        // Talk or call teardown during the source lookup must win over autoplay.
+        // Speech or call teardown during the source lookup must win over autoplay.
         guard attempt == generation else { return true }
         guard source.isLocal, loadedID == id, streaming else { return false }
         listenLog.info("Listen switching \(id.uuidString, privacy: .public) from stream to its download")

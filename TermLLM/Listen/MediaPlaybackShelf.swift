@@ -390,14 +390,9 @@ struct MiniPlayerBar: View {
                 }
                 .accessibilityLabel("Back 15 seconds")
             }
-            Button {
-                if player.isPlaying { player.pause() }
-                else { Task { try? await player.resume() } }
-            } label: {
+            Button { Task { await player.togglePlayPause() } } label: {
                 Group {
-                    if player.keepsLiveConnected && player.isPlaying {
-                        Text("Talk").font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.tint)
-                    } else if player.status == .loading || player.buffering {
+                    if player.status == .loading || player.buffering {
                         ProgressView()
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
@@ -408,7 +403,7 @@ struct MiniPlayerBar: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(player.isPlaying ? (player.keepsLiveConnected ? "Pause podcast to talk" : "Pause") : "Play")
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("miniPlayerPlayPause")
             if showsInlineSkips {
                 Button { Task { await player.skip(by: SystemNowPlaying.skipForward) } } label: {

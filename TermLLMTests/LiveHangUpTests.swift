@@ -139,6 +139,14 @@ final class LiveHangUpTests: XCTestCase {
         ])
         var owner: BrowserView.Coordinator?
         let view = try await makeWebView { url, controller in
+            #if os(iOS)
+            if keepLive {
+                controller.addUserScript(WKUserScript(source: Self.micFixture, injectionTime: .atDocumentStart,
+                                                      forMainFrameOnly: true))
+                controller.addUserScript(WKUserScript(source: LivePodcastMic.script(origin: NativeLogin.origin(for: url)),
+                                                      injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+            #endif
             let browser = BrowserView(url: url, loading: .constant(false), canGoBack: .constant(false),
                                       loadError: .constant(nil), loginRequired: .constant(false),
                                       reloadCount: 0, backCount: 0, authenticatedCount: 0,
@@ -161,8 +169,9 @@ final class LiveHangUpTests: XCTestCase {
         }
         #if os(iOS)
         if keepLive {
-            _ = listen.player.addCapture {
-                (try? await view.evaluateJavaScript("window.__termLLMLiveHangUp.hasCall()") as? Bool) == true
+            _ = try await js(view, "window.input = await navigator.mediaDevices.getUserMedia({audio: true}); return true")
+            _ = listen.player.addCapture(mic: LivePodcastMic(view)) {
+                (try? await view.evaluateJavaScript("window.__termLLMPodcastMic.available()") as? Bool) == true
             }
             let enabled = await listen.player.enableLivePlayback()
             XCTAssertTrue(enabled)
@@ -181,10 +190,30 @@ final class LiveHangUpTests: XCTestCase {
         XCTAssertTrue(engine.playing)
         if keepLive {
             XCTAssertNil(coordinator.hangUpTask)
-            listen.player.pause()
+            engine.currentTime = 37
+            _ = try await js(view, "window.feed(1); window.feed(8, true); return true")
+            XCTAssertTrue(engine.playing, "silence and a click should not pause the podcast")
+            for pass in 1...2 {
+                _ = try await js(view, "window.feed(5); return true")
+                for _ in 0..<50 where engine.playing { try await Task.sleep(for: .milliseconds(40)) }
+                XCTAssertFalse(engine.playing, "speech should pause without a button, transcript or tool call")
+                XCTAssertNil(listen.player.notice, "not an audio monitor failure")
+                XCTAssertEqual(listen.player.position, 37)
+                let state = try await js(view, "return [window.micRequests, window.closedMeters, window.input.track.readyState].join(',')") as? String
+                XCTAssertEqual(state, "1,\(pass),live", "only the meter should close, never Live's microphone")
+                _ = try await js(view, "return await document.modelContext.executeTool('media_control', { action: 'resume' })")
+                XCTAssertTrue(engine.playing)
+            }
+            // Losing the meter is not a speech edge. Revoke the opt-in, not the microphone.
+            _ = try await js(view, "window.input.track.dispatchEvent(new Event('mute')); return true")
+            for _ in 0..<50 where engine.playing { try await Task.sleep(for: .milliseconds(40)) }
             XCTAssertFalse(engine.playing)
-            _ = try await js(view, "return await document.modelContext.executeTool('media_control', { action: 'resume' })")
-            XCTAssertTrue(engine.playing)
+            XCTAssertFalse(listen.player.keepsLiveConnected)
+            XCTAssertFalse(engine.alongsideLive)
+            XCTAssertTrue(listen.player.canOfferLivePlayback)
+            XCTAssertNotNil(listen.player.notice)
+            let track = try await js(view, "return window.input.track.readyState") as? String
+            XCTAssertEqual(track, "live")
             XCTAssertNil(coordinator.hangUpTask)
             let flushed = try await js(view, "return window.__termLLMLiveHangUp.flush()") as? String
             XCTAssertEqual(flushed, "idle", "not even a pending hang-up")
@@ -201,6 +230,50 @@ final class LiveHangUpTests: XCTestCase {
     }
 
     #if os(iOS)
+    // Use the production worklet in WebKit. Only the audio hardware/clock and
+    // ports are doubles: no mic permissions, network transcription or buttons.
+    private static let micFixture = """
+    window.micRequests = window.closedMeters = 0;
+    Object.defineProperty(navigator, 'mediaDevices', {value: {
+      async getUserMedia() {
+        window.micRequests++;
+        const track = Object.assign(new EventTarget(), {readyState: 'live', enabled: true, muted: false});
+        return {track, getAudioTracks() { return [track]; }};
+      }
+    }});
+    window.AudioContext = class {
+      get currentTime() { return performance.now() / 1000; }
+      async resume() {}
+      async close() { window.closedMeters++; }
+      audioWorklet = {addModule: async () => {}};
+      createMediaStreamSource(stream) {
+        if (stream !== window.input) throw Error('wrong stream');
+        return {connect() {}, disconnect() {}};
+      }
+      createGain() { return {gain: {}, connect() {}}; }
+      createBiquadFilter() { return {frequency: {}, connect() {}}; }
+    };
+    window.AudioWorkletNode = class {
+      constructor() {
+        const port = this.port = {};
+        class AudioWorkletProcessor { port = {postMessage(data) { port.onmessage({data}); }}; }
+        const sampleRate = 48000;
+        const registerProcessor = (_, Processor) => { window.processor = new Processor(); };
+        \(LivePodcastMic.processor)
+      }
+      connect() {}
+      disconnect() {}
+    };
+    window.feed = (frames, quiet = false) => {
+      // 30 ms frames. A single loud frame then silence must not fire.
+      const input = new Float32Array(frames * 1440);
+      if (!quiet) for (let i = 0; i < input.length; i++) input[i] = 0.06 * Math.sin(2*Math.PI*200*i/48000);
+      for (let i = 0; i < input.length; i += 128) {
+        if (!processor.process([[input.subarray(i, i + 128)]])) break;
+      }
+    };
+    """
+
     func testPodcastOptInIsForOneCaptureAndPreservesPositionAndQueue() async throws {
         let engine = FakeListenEngine()
         let listen = makeListen(engine: engine)

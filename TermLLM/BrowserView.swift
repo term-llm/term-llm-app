@@ -248,6 +248,9 @@ struct BrowserView {
         }
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: LivePodcastMic.script(origin: NativeLogin.origin(for: url)),
+            injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #endif
         configuration.userContentController.addUserScript(WKUserScript(source: LiveHangUp.userScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         coordinator.syncPushBridge(url: url, center: push, controller: configuration.userContentController)
@@ -540,12 +543,12 @@ struct BrowserView {
                 return
             }
             guard podcastCapture == nil, let view = webView else { return }
-            podcastCapture = Listen.shared.player.addCapture { [weak self, weak view] in
+            podcastCapture = Listen.shared.player.addCapture(mic: LivePodcastMic(view)) { [weak self, weak view] in
                 guard let self, let view, self.webView === view, !self.closingPage,
                       let url = view.url, self.sameOrigin(url, self.parent.url),
                       view.microphoneCaptureState == .active, self.playbackCallIDs.isEmpty,
                       self.hangUpTask == nil else { return false }
-                return (try? await view.evaluateJavaScript("window.__termLLMLiveHangUp?.hasCall()") as? Bool) == true
+                return (try? await view.evaluateJavaScript("window.__termLLMPodcastMic?.available()") as? Bool) == true
             }
         }
         #endif
