@@ -275,7 +275,12 @@ struct BrowserView {
         }
         coordinator.captureObservations = [
             view.observe(\.microphoneCaptureState, options: [.new]) { [weak coordinator] webView, _ in
-                MainActor.assumeIsolated { coordinator?.setMediaCapturing(webView.isCapturingMedia) }
+                MainActor.assumeIsolated {
+                    coordinator?.setMediaCapturing(webView.isCapturingMedia)
+                    #if os(iOS)
+                    coordinator?.setPodcastMicrophone(webView.microphoneCaptureState == .active)
+                    #endif
+                }
             },
             view.observe(\.cameraCaptureState, options: [.new]) { [weak coordinator] webView, _ in
                 MainActor.assumeIsolated { coordinator?.setMediaCapturing(webView.isCapturingMedia) }
@@ -373,6 +378,7 @@ struct BrowserView {
             MainActor.assumeIsolated { pushBridge?.documentCommitted() }
             #if os(iOS)
             controlsPull.reset()
+            MainActor.assumeIsolated { setPodcastMicrophone(false) }
             #endif
             voiceTask?.cancel()
             voiceTask = nil
@@ -520,6 +526,29 @@ struct BrowserView {
             guard let healthSession else { return }
             MainActor.assumeIsolated { parent.health?.refresh(healthSession) }
         }
+
+        #if os(iOS)
+        private var podcastCapture: UUID?
+
+        /// A camera, dictation, or a different page must not opt a call into playback.
+        /// Check the page only on an explicit tap, not on every microphone update.
+        @MainActor
+        func setPodcastMicrophone(_ active: Bool) {
+            if !active {
+                if let podcastCapture { Listen.shared.player.removeCapture(podcastCapture) }
+                podcastCapture = nil
+                return
+            }
+            guard podcastCapture == nil, let view = webView else { return }
+            podcastCapture = Listen.shared.player.addCapture { [weak self, weak view] in
+                guard let self, let view, self.webView === view, !self.closingPage,
+                      let url = view.url, self.sameOrigin(url, self.parent.url),
+                      view.microphoneCaptureState == .active, self.playbackCallIDs.isEmpty,
+                      self.hangUpTask == nil else { return false }
+                return (try? await view.evaluateJavaScript("window.__termLLMLiveHangUp?.hasCall()") as? Bool) == true
+            }
+        }
+        #endif
 
         func setMediaCapturing(_ capturing: Bool) {
             guard capturing != capturingMedia else { return }
@@ -839,6 +868,9 @@ struct BrowserView {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            #if os(iOS)
+            MainActor.assumeIsolated { setPodcastMicrophone(false) }
+            #endif
             invalidatePlaybackHandover(cancelPageRequest: false)
             if let healthSession { MainActor.assumeIsolated { parent.health?.contentProcessTerminated(healthSession) } }
             if closingPage {
@@ -969,6 +1001,9 @@ struct BrowserView {
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             // Provisional navigation does not retire the still-live document.
             // At actual commit, never send an old request/flush to the new page.
+            #if os(iOS)
+            MainActor.assumeIsolated { setPodcastMicrophone(false) }
+            #endif
             invalidatePlaybackHandover(cancelPageRequest: false)
             if closingPage {
                 // The chat document has unloaded and saved its draft.

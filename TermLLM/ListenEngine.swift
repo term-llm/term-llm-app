@@ -55,6 +55,7 @@ protocol ListenEngine: AnyObject {
     var isStalled: Bool { get }
     /// Prepares `source`, positioned at `startAt`; throws when it can't play.
     func load(_ source: ListenSource, startAt: TimeInterval) async throws
+    var alongsideLive: Bool { get set }
     func play(rate: Float) async throws
     func pause()
     func seek(to seconds: TimeInterval) async
@@ -269,6 +270,12 @@ final class AVListenEngine: ListenEngine {
     /// Bumped by every play, pause, and stop so a play that finishes
     /// activating after a later pause or stop doesn't start audio.
     private var playRequest = 0
+    /// Set before loading: even if the previous episode owned the session,
+    /// a failed first load during a call must not deactivate WebKit's audio.
+    var alongsideLive = false {
+        didSet { if alongsideLive { ownsAudioSession = false } }
+    }
+    private var ownsAudioSession = false
     private let observations: ListenEngineObservers
     private var spoken = true
     private var isRemote = false
@@ -381,7 +388,10 @@ final class AVListenEngine: ListenEngine {
     func play(rate: Float) async throws {
         playRequest += 1
         let request = playRequest
-        try await audioSession.activate(spoken: spoken)
+        // WebKit owns the duplex session. Neither replace it with .playback
+        // nor deactivate it on stop, failed loads or end of queue.
+        ownsAudioSession = !alongsideLive
+        if ownsAudioSession { try await audioSession.activate(spoken: spoken) }
         // A pause or stop while the session was activating wins.
         guard request == playRequest, player.currentItem != nil else { return }
         player.playImmediately(atRate: rate)
@@ -417,7 +427,10 @@ final class AVListenEngine: ListenEngine {
         isRemote = false
         transfer = nil
         playRequest += 1
-        audioSession.deactivate()
+        if ownsAudioSession {
+            ownsAudioSession = false
+            audioSession.deactivate()
+        }
     }
 
     private func waitUntilReady(_ item: AVPlayerItem) async throws {

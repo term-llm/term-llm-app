@@ -110,6 +110,16 @@ final class LiveHangUpTests: XCTestCase {
     /// result upload -> page Stop. Audio itself is a test double here; the
     /// separate engine-transfer suite exercises the real AVPlayer.
     func testMCPPodcastHandoverStopsVoiceWhileAnUnrelatedToolIsStillRunning() async throws {
+        try await exercisePodcastHandover(keepLive: false)
+    }
+
+    #if os(iOS)
+    func testOptedInMCPPodcastKeepsVoiceThroughUploadPauseAndResume() async throws {
+        try await exercisePodcastHandover(keepLive: true)
+    }
+    #endif
+
+    private func exercisePodcastHandover(keepLive: Bool) async throws {
         let engine = FakeListenEngine()
         let media = FakeMediaServer()
         let mediaURL = URL(string: "https://pod.example/handover.mp3")!
@@ -149,6 +159,15 @@ final class LiveHangUpTests: XCTestCase {
             listen.player.stop()
             coordinator.tearDown()
         }
+        #if os(iOS)
+        if keepLive {
+            _ = listen.player.addCapture {
+                (try? await view.evaluateJavaScript("window.__termLLMLiveHangUp.hasCall()") as? Bool) == true
+            }
+            let enabled = await listen.player.enableLivePlayback()
+            XCTAssertTrue(enabled)
+        }
+        #endif
         _ = try await js(view, "window.slowResult = document.modelContext.executeTool('slow', {}); return true")
         await fulfillment(of: [slowStarted], timeout: 5)
         _ = try await js(view, """
@@ -160,15 +179,106 @@ final class LiveHangUpTests: XCTestCase {
             return result;
             """)
         XCTAssertTrue(engine.playing)
-        for _ in 0..<40 {
-            if try await clicks(view) == 1 { break }
-            try await Task.sleep(for: .milliseconds(50))
+        if keepLive {
+            XCTAssertNil(coordinator.hangUpTask)
+            listen.player.pause()
+            XCTAssertFalse(engine.playing)
+            _ = try await js(view, "return await document.modelContext.executeTool('media_control', { action: 'resume' })")
+            XCTAssertTrue(engine.playing)
+            XCTAssertNil(coordinator.hangUpTask)
+            let flushed = try await js(view, "return window.__termLLMLiveHangUp.flush()") as? String
+            XCTAssertEqual(flushed, "idle", "not even a pending hang-up")
+        } else {
+            for _ in 0..<40 {
+                if try await clicks(view) == 1 { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
         }
         let stopped = try await clicks(view)
-        XCTAssertEqual(stopped, 1, "The playback tool's result, not an unrelated tool's lifetime, gates voice shutdown")
+        XCTAssertEqual(stopped, keepLive ? 0 : 1, "Only ordinary playback should end the call after upload")
         slow.open()
         _ = try await js(view, "return await window.slowResult")
     }
+
+    #if os(iOS)
+    func testPodcastOptInIsForOneCaptureAndPreservesPositionAndQueue() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        let player = listen.player
+        let music = MusicPlayer(engine: FakeEngine(), defaults: isolatedDefaults())
+        let center = NotificationCenter()
+        var posts = 0
+        let token = center.addObserver(forName: .appWillStartPlayback, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { posts += 1 }
+        }
+        defer { center.removeObserver(token) }
+        Listen.connectToMusic(music, listen: listen, notificationCenter: center)
+        let capture = player.addCapture { true }
+        XCTAssertFalse(player.keepsLiveConnected)
+        let enabled = await player.enableLivePlayback()
+        XCTAssertTrue(enabled)
+        let items = try await listen.add([draft("first"), draft("second")], placement: .now, download: .never)
+        XCTAssertTrue(engine.alongsideLive)
+        engine.currentTime = 123
+        player.pause()
+        XCTAssertFalse(engine.playing)
+        XCTAssertEqual(listen.store.item(items[0].id)?.position, 123)
+        try await player.resume()
+        XCTAssertTrue(engine.playing)
+        XCTAssertEqual(engine.loads.count, 1)
+        XCTAssertEqual(player.currentID, items[0].id)
+        XCTAssertEqual(listen.store.upNext.map(\.id), items.map(\.id))
+        XCTAssertEqual(posts, 0)
+        player.removeCapture(capture)
+        XCTAssertFalse(engine.playing)
+        XCTAssertFalse(engine.alongsideLive)
+        XCTAssertFalse(player.canOfferLivePlayback)
+        _ = player.addCapture { true }
+        try await player.resume()
+        XCTAssertFalse(player.keepsLiveConnected)
+        XCTAssertEqual(posts, 1, "the next call uses normal handover")
+    }
+
+    func testLivePlaybackRejectsDictationAmbiguousAndReplacedCapture() async {
+        let listen = makeListen()
+        let player = listen.player
+        let dictation = player.addCapture { false }
+        let first = await player.enableLivePlayback()
+        XCTAssertFalse(first)
+        let call = player.addCapture { true }
+        XCTAssertFalse(player.canOfferLivePlayback)
+        player.removeCapture(dictation)
+        let enabled = await player.enableLivePlayback()
+        XCTAssertTrue(enabled)
+        _ = player.addCapture { [weak player] in
+            // Simulate another web view opening its microphone while JS replies.
+            _ = player?.addCapture { true }
+            return true
+        }
+        XCTAssertFalse(player.keepsLiveConnected)
+        player.removeCapture(call)
+        let stale = await player.enableLivePlayback()
+        XCTAssertFalse(stale)
+    }
+
+    func testAppleMusicStillEndsLiveDuringPodcastExperiment() async throws {
+        let listen = makeListen()
+        let music = MusicPlayer(engine: FakeEngine(), defaults: isolatedDefaults())
+        let center = NotificationCenter()
+        let end = expectation(description: "Music still requests hang-up")
+        let token = center.addObserver(forName: .appWillStartPlayback, object: nil, queue: nil) { _ in end.fulfill() }
+        defer { center.removeObserver(token) }
+        Listen.connectToMusic(music, listen: listen, notificationCenter: center)
+        _ = listen.player.addCapture { true }
+        let enabled = await listen.player.enableLivePlayback()
+        XCTAssertTrue(enabled)
+        _ = try await listen.add([draft("episode")], placement: .now, download: .never)
+        try await music.play([track("1")])
+        await fulfillment(of: [end], timeout: 1)
+        XCTAssertFalse(listen.player.isPlaying)
+        XCTAssertFalse(listen.player.keepsLiveConnected)
+    }
+    #endif
 
     func testStartingMusicOrAPodcastAnnouncesPlayback() async throws {
         let center = NotificationCenter()

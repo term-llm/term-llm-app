@@ -95,6 +95,44 @@ final class ListenPlayer {
     /// The iOS 26 tab accessory rebuilds the whole shelf on each root update.
     var showsBar: Bool { currentID != nil && !barHidden }
 
+    // MARK: - Live podcast experiment
+
+    private(set) var keepsLiveConnected = false {
+        didSet { engine.alongsideLive = keepsLiveConnected }
+    }
+    #if os(iOS)
+    private var captures: [UUID: @MainActor () async -> Bool] = [:]
+    var canOfferLivePlayback: Bool { captures.count == 1 }
+
+    /// One grant belongs to one uninterrupted WebKit microphone capture. No
+    /// persistence, no automatic opt-in and no ambiguous multi-window owner.
+    func addCapture(isLive: @escaping @MainActor () async -> Bool) -> UUID {
+        disableLivePlayback()
+        let id = UUID()
+        captures[id] = isLive
+        return id
+    }
+
+    func removeCapture(_ id: UUID) {
+        guard captures.removeValue(forKey: id) != nil else { return }
+        disableLivePlayback()
+    }
+
+    func enableLivePlayback() async -> Bool {
+        guard canOfferLivePlayback, let (id, isLive) = captures.first, !isPlaying,
+              await isLive(), !Task.isCancelled, canOfferLivePlayback, captures[id] != nil,
+              !isPlaying else { return false }
+        keepsLiveConnected = true
+        return true
+    }
+
+    func disableLivePlayback() {
+        guard keepsLiveConnected else { return }
+        pause() // Also invalidates a load or pending interruption resume.
+        keepsLiveConnected = false
+    }
+    #endif
+
     // MARK: - Starting
 
     /// Plays `id` from `start` (default: where it was left).
@@ -174,7 +212,9 @@ final class ListenPlayer {
     /// Resumes the current item, or starts Up Next.
     func resume() async throws {
         if let current, loadedID == current.id, status == .paused {
+            let beforeSwitch = generation
             if await switchToDownload(at: engine.currentTime, autoplay: true) { return }
+            guard beforeSwitch == generation else { return }
             willStartPlayback?()
             // Playing as soon as asked, so a pause while the audio session
             // activates reaches the engine and wins.
@@ -422,7 +462,10 @@ final class ListenPlayer {
     private func switchToDownload(at time: TimeInterval, autoplay: Bool) async -> Bool {
         guard streaming, let id = loadedID, id == currentID, let item = store.item(id),
               item.download == .downloaded else { return false }
+        let attempt = generation
         let source = await sources(item)
+        // Talk or call teardown during the source lookup must win over autoplay.
+        guard attempt == generation else { return true }
         guard source.isLocal, loadedID == id, streaming else { return false }
         listenLog.info("Listen switching \(id.uuidString, privacy: .public) from stream to its download")
         do {

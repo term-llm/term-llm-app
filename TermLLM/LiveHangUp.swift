@@ -49,6 +49,7 @@ enum LiveHangUp {
       } catch {}
       Object.defineProperty(window, '__termLLMLiveHangUp', {
         value: Object.freeze({
+          hasCall() { return !!stopButton(); },
           // afterToolResult: wait for the next live tool result upload to finish.
           request(afterToolResult) {
             if (!stopButton()) { pending = false; return 'idle'; }

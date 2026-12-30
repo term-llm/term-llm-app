@@ -18,6 +18,7 @@ struct ListenView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
+    @State private var checkingLive = false
     @State private var workspaceEditMode: PlatformEditMode = .inactive
     private var player: ListenPlayer { listen.player }
     private var store: ListenStore { listen.store }
@@ -72,6 +73,29 @@ struct ListenView: View {
 
     private var libraryList: some View {
         List {
+            #if os(iOS)
+            if player.canOfferLivePlayback {
+                Section {
+                    Toggle("Keep Live connected", isOn: Binding(get: { player.keepsLiveConnected }, set: { enabled in
+                        if enabled {
+                            checkingLive = true
+                            Task {
+                                defer { checkingLive = false }
+                                if await !player.enableLivePlayback() {
+                                    failure = "Pause playback and start a Live call before enabling this experiment."
+                                }
+                            }
+                        } else {
+                            player.disableLivePlayback()
+                        }
+                    }))
+                    .disabled(checkingLive)
+                    .accessibilityIdentifier("podcastsKeepLive")
+                } footer: {
+                    Text("Experimental · This call only. Your microphone stays on. Use headphones so Live doesn’t hear the podcast. Tap Talk to pause and Play to resume.")
+                }
+            }
+            #endif
             if let notice = store.notice {
                 Section {
                     Label(notice, systemImage: "exclamationmark.triangle.fill").font(.subheadline)
