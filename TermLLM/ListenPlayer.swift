@@ -15,6 +15,7 @@ final class ListenPlayer {
     static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
     static let rateKey = "listen.rate"
     static let currentKey = "listen.current"
+    private static let hiddenBarItemKey = "listen.hiddenBarItem"
 
     private(set) var status: Status = .idle {
         didSet {
@@ -31,8 +32,12 @@ final class ListenPlayer {
     /// Pause at this time, or at the end of the current item.
     private(set) var sleepAt: Date?
     private(set) var sleepAtEnd = false
-    /// The user swiped the mini player away; playback carries on.
-    private(set) var barHidden = false
+    /// Dismissing the mini player hides controls, not the resumable episode.
+    private(set) var barHidden = false {
+        didSet {
+            defaults.set(barHidden ? currentID?.uuidString : nil, forKey: Self.hiddenBarItemKey)
+        }
+    }
     private(set) var notice: String?
     /// The loaded item comes over the network rather than from a file.
     private(set) var streaming = false
@@ -55,6 +60,7 @@ final class ListenPlayer {
     /// The item the engine has loaded (nil after a restart until played).
     @ObservationIgnored private var loadedID: UUID?
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var seekGeneration = 0
     @ObservationIgnored private var ticksSinceSave = 0
     @ObservationIgnored private var pausedByInterruption = false
 
@@ -77,6 +83,7 @@ final class ListenPlayer {
         if let raw = defaults.string(forKey: Self.currentKey), let id = UUID(uuidString: raw),
            let item = store.item(id), item.isQueued {
             currentID = id
+            barHidden = defaults.string(forKey: Self.hiddenBarItemKey) == id.uuidString
             position = item.position
             duration = item.duration
             status = .paused
@@ -184,7 +191,7 @@ final class ListenPlayer {
     /// Loads `id` (from `source`, or wherever it's best played from) and
     /// starts it unless `autoplay` is false.
     private func load(_ id: UUID, from start: TimeInterval?, source given: ListenSource? = nil,
-                      autoplay: Bool = true) async throws {
+                      autoplay: Bool = true, handoffSeek: Int? = nil) async throws {
         guard let item = store.item(id) else { throw ListenError.notFound(id.uuidString) }
         if autoplay { willStartPlayback?() }
         if let currentID, currentID != id, loadedID == currentID { savePosition() }
@@ -223,6 +230,8 @@ final class ListenPlayer {
                 $0.status = .inProgress
                 if let duration = self.duration { $0.duration = duration }
             }
+            // A seek that reloaded from disk belongs to this new playback generation.
+            if handoffSeek == seekGeneration { store.setPosition(startAt, for: id) }
             showNowPlaying()
         } catch {
             guard attempt == generation else { return }
@@ -301,15 +310,20 @@ final class ListenPlayer {
     func seek(to seconds: TimeInterval) async {
         guard seconds.isFinite, abs(seconds) <= ListenMediaTime.maximum else { return }
         let target = max(0, duration.map { min(seconds, $0) } ?? seconds)
+        seekGeneration += 1
+        let seek = seekGeneration
+        let attempt = generation
         position = target
-        if loadedID != nil && loadedID == currentID {
-            // Once the stream is saved, jumps are instant from the file.
-            if await !switchToDownload(at: target, autoplay: status == .playing) {
-                await engine.seek(to: target)
-            }
+        guard let id = currentID else { return }
+        if loadedID == id {
+            // A successful handoff commits the seek in load, which advances generation.
+            if await switchToDownload(at: target, autoplay: status == .playing, handoffSeek: seek) { return }
+            guard attempt == generation, seek == seekGeneration, currentID == id else { return }
+            await engine.seek(to: target)
+            guard attempt == generation, seek == seekGeneration, currentID == id else { return }
             updateNetworkState()
         }
-        if let currentID { store.setPosition(target, for: currentID) }
+        store.setPosition(target, for: id)
         showNowPlaying()
     }
 
@@ -488,17 +502,18 @@ final class ListenPlayer {
 
     /// When a stream has finished downloading, reloads from the file at
     /// `time`. Done at seeks and resumes, where a reload isn't noticed.
-    private func switchToDownload(at time: TimeInterval, autoplay: Bool) async -> Bool {
+    private func switchToDownload(at time: TimeInterval, autoplay: Bool, handoffSeek: Int? = nil) async -> Bool {
         guard streaming, let id = loadedID, id == currentID, let item = store.item(id),
               item.download == .downloaded else { return false }
         let attempt = generation
         let source = await sources(item)
         // Speech or call teardown during the source lookup must win over autoplay.
         guard attempt == generation else { return true }
+        if let handoffSeek, handoffSeek != seekGeneration { return true }
         guard source.isLocal, loadedID == id, streaming else { return false }
         listenLog.info("Listen switching \(id.uuidString, privacy: .public) from stream to its download")
         do {
-            try await load(id, from: time, source: source, autoplay: autoplay)
+            try await load(id, from: time, source: source, autoplay: autoplay, handoffSeek: handoffSeek)
             return true
         } catch {
             return false

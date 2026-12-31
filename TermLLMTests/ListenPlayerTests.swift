@@ -74,6 +74,38 @@ final class ListenPlayerTests: XCTestCase {
         XCTAssertEqual(engine.currentTime, 0)
     }
 
+    func testSeekCompletingAfterNextDoesNotOverwriteFollowingPosition() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        let items = try await listen.add([draft("a"), draft("b")], placement: .now, download: .never)
+        listen.store.update(items[1].id) {
+            $0.status = .inProgress
+            $0.position = 75
+        }
+        engine.beforeNextSeekReturns = {
+            do { try await listen.player.next() } catch { XCTFail("Next failed: \(error)") }
+        }
+
+        await listen.player.seek(to: 180)
+
+        XCTAssertEqual(listen.player.currentID, items[1].id)
+        XCTAssertEqual(listen.store.item(items[1].id)?.position, 75)
+        XCTAssertEqual(listen.player.position, 75)
+    }
+
+    func testSeekCompletingAfterNewerSeekDoesNotOverwriteItsPosition() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        let items = try await listen.add([draft("a")], placement: .now, download: .never)
+        engine.beforeNextSeekReturns = { await listen.player.seek(to: 240) }
+
+        await listen.player.seek(to: 180)
+
+        XCTAssertEqual(listen.store.item(items[0].id)?.position, 240)
+        XCTAssertEqual(listen.player.position, 240)
+        XCTAssertEqual(engine.currentTime, 240)
+    }
+
     func testSleepTimerClampsNativeIntegerExtremesWithoutOverflow() {
         let listen = makeListen()
         listen.player.sleep(minutes: Int.max)
@@ -264,6 +296,25 @@ final class ListenPlayerTests: XCTestCase {
         XCTAssertTrue(engine.playing)
         try await listen.player.play(items[1].id)
         XCTAssertTrue(listen.player.showsBar, "starting something new shows the bar again")
+    }
+
+    func testHiddenBarSurvivesRelaunchUntilPlaybackRestarts() async throws {
+        let directory = temporaryDirectory()
+        let defaults = isolatedDefaults()
+        let listen = makeListen(directory: directory, defaults: defaults)
+        let items = try await listen.add([draft("a")], placement: .now, download: .never)
+        listen.player.hideBar()
+        await listen.store.flushForTesting()
+
+        let restored = makeListen(directory: directory, defaults: defaults)
+        XCTAssertEqual(restored.player.currentID, items[0].id)
+        XCTAssertEqual(restored.player.status, .paused)
+        XCTAssertFalse(restored.player.showsBar)
+
+        try await restored.player.resume()
+        XCTAssertTrue(restored.player.showsBar)
+        await restored.store.flushForTesting()
+        XCTAssertTrue(makeListen(directory: directory, defaults: defaults).player.showsBar)
     }
 
     func testRemovingTheCurrentItemStops() async throws {
@@ -464,6 +515,7 @@ final class ListenPlayerTests: XCTestCase {
         XCTAssertEqual(engine.loads.count, 2)
         XCTAssertTrue(try XCTUnwrap(engine.loads.last).source.isLocal, "once saved, seeks use the file")
         XCTAssertEqual(engine.loads.last?.startAt, 300)
+        XCTAssertEqual(listen.store.item(items[0].id)?.position, 300)
         XCTAssertFalse(listen.player.streaming)
         XCTAssertNil(listen.player.bufferedUntil)
         XCTAssertEqual(listen.player.status, .playing)

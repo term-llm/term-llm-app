@@ -731,26 +731,19 @@ extension DirectNodeClient: HubServing {
 
     // MARK: Attention
 
-    /// Fetches unseen + input_required + running attention items concurrently.
-    ///
-    /// All three kind requests run in parallel, each with bounded 409 retry
-    /// (up to 3 attempts).  A failure on the running kind produces
-    /// `totalRunning = 0` without failing the overall call.
+    /// The dashboard only consumes unseen and input-required attention. Run state
+    /// comes from listNodes(); callers needing a running page can request it
+    /// via listNodeAttention(kind: .running). Unqueried running counts stay zero.
     ///
     /// `limit` is clamped to `[1, 500]`.
     func listAttention(limit: Int? = nil) async throws -> AttentionResponse {
         let clamped = limit.map { min(max($0, 1), 500) }
 
-        // Concurrent: unseen inbox + input_required list + running count
         async let unseenTask   = fetchAttentionWithRetry(kind: .unseen, limit: clamped)
         async let inputTask    = fetchAttentionWithRetry(kind: .inputRequired, limit: clamped)
-        async let runningTask  = fetchAttentionWithRetry(kind: .running, limit: clamped)
 
         let unseenPage   = try await unseenTask
         let inputPage    = try await inputTask
-        // Running: best-effort — failure → count 0
-        let runningPage  = try? await runningTask
-        let runningCount = runningPage?.items.count ?? 0
 
         let inbox = unseenPage.items.map {
             inboxItem(from: $0, storeInstanceID: unseenPage.storeInstanceID)
@@ -764,15 +757,15 @@ extension DirectNodeClient: HubServing {
             stale: false,
             lastSuccessAt: nil,
             lastError: nil,
-            runningCount: runningCount,
+            runningCount: 0,
             inputRequiredCount: inputPage.items.count,
             unseenCount: unseenPage.items.count,
-            hasGreenIndicator: runningCount == 0 && inputPage.items.isEmpty
+            hasGreenIndicator: inputPage.items.isEmpty
                 && unseenPage.items.isEmpty && !unseenPage.hasMore
         )
 
         return AttentionResponse(
-            totalRunning: runningCount,
+            totalRunning: 0,
             totalInputRequired: inputPage.items.count,
             totalUnseen: unseenPage.items.count,
             nodes: [attentionNode],

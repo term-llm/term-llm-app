@@ -138,6 +138,9 @@ final class HubStore: ObservableObject {
     static let maxAttentionLimit = 500
     nonisolated static let defaultPollInterval: TimeInterval = 15
 
+    // Reconcile even healthy panels periodically in case the feed misses a change.
+    private static let panelReconciliationInterval: TimeInterval = 60
+
     private static let terminalDelegationStatuses: Set<String> = [
         "succeeded", "failed", "cancelled", "timed_out", "error",
     ]
@@ -235,11 +238,12 @@ final class HubStore: ObservableObject {
         let interval = pollInterval
         pollTask = Task { [weak self] in
             // Long-poll the Hub change feed: it answers on change or after
-            // `interval`, and either way panels refetch. Hubs without the feed
-            // (or direct nodes) fall back to sleeping `interval` between polls.
+            // `interval`. Only a successful unchanged reply can skip reads.
+            // Hubs without the feed (or direct nodes) fall back to plain polling.
             var since: UInt64?
             var longPoll = true
             while !Task.isCancelled {
+                var unchangedFeed = false
                 if longPoll {
                     do {
                         let previous = since
@@ -253,6 +257,7 @@ final class HubStore: ObservableObject {
                             // Coalesce bursts (one bump per node in a collection round).
                             try? await Task.sleep(nanoseconds: 1_000_000_000)
                         } else {
+                            unchangedFeed = true
                             // "No change" should only arrive after the long-poll
                             // timeout. A server or proxy that answers early must
                             // not turn this into a busy loop: wait out the rest
@@ -270,7 +275,7 @@ final class HubStore: ObservableObject {
                 }
                 // Suspending cancels the sleeps above: that's no reason to refetch.
                 guard !Task.isCancelled, let self, !self.disposed, !self.unauthorized else { break }
-                self.launchPanelTasksIfIdle()
+                self.launchPanelTasksIfIdle(unchangedFeed: unchangedFeed)
             }
         }
     }
@@ -817,10 +822,24 @@ final class HubStore: ObservableObject {
 
     /// Launch panel tasks only if the corresponding task is nil (finished).
     /// Used by poll to coalesce with in-flight reads.
-    private func launchPanelTasksIfIdle() {
-        if nodesTask == nil { launchNodesTask() }
-        if attentionTask == nil { launchAttentionTask() }
-        if delegationsTask == nil { launchDelegationsTask() }
+    private func launchPanelTasksIfIdle(unchangedFeed: Bool = false) {
+        let now = unchangedFeed ? clock() : nil
+        func due(_ lastRefresh: Date?) -> Bool {
+            guard let now, let lastRefresh else { return true }
+            let age = now.timeIntervalSince(lastRefresh)
+            return age < 0 || age >= Self.panelReconciliationInterval
+        }
+
+        // Failed reads retry on the next tick, even with a recent cached value.
+        if nodesTask == nil, !nodesVerified || nodeFailure != nil || due(lastNodesRefresh) {
+            launchNodesTask()
+        }
+        if attentionTask == nil, !attentionVerified || attentionFailure != nil || due(lastAttentionRefresh) {
+            launchAttentionTask()
+        }
+        if delegationsTask == nil, !delegationsVerified || delegationError != nil || due(lastDelegationsRefresh) {
+            launchDelegationsTask()
+        }
     }
 
     /// Await all current panel tasks (for manual refresh).

@@ -263,6 +263,7 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     private var request: InFlight?
     private var generation = 0
     private var failures = 0
+    private var mostBytesHeld: Int64 = 0
     private var restarts = 0
     private var retry: DispatchWorkItem?
     private var unrecorded: Int64 = 0
@@ -418,7 +419,14 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     }
 
     private func publishProgress() {
-        let snapshot = (held.total, length)
+        let snapshot = (received: held.total, expected: length)
+        // A server ignoring Range can replay the same prefix on every retry.
+        // Without a validator we even truncate before each replay, so compare
+        // unique coverage with the best attempt, not just the previous chunk.
+        if snapshot.received > mostBytesHeld {
+            mostBytesHeld = snapshot.received
+            failures = 0
+        }
         progressLock.withLock { progressSnapshot = snapshot }
     }
 
@@ -751,7 +759,6 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         request.lastData = now
         self.request = request
         held.insert(start..<request.offset)
-        failures = 0
         unrecorded += Int64(data.count)
         if unrecorded >= Self.recordInterval { record() }
         serve()

@@ -19,6 +19,20 @@ final class ListenToolsTests: XCTestCase {
         }
     }
 
+    func testUnavailableLibraryDoesNotReportSuccessfulMediaChanges() async throws {
+        let directory = temporaryDirectory()
+        // A directory in place of the file forces a read error even in a privileged test host.
+        try FileManager.default.createDirectory(at: directory.appending(path: "library.json"),
+                                                withIntermediateDirectories: false)
+        let listen = makeListen(directory: directory)
+        let notice = try XCTUnwrap(listen.store.notice)
+        let add = await failure(listen, "media_add", ["url": "https://example.com/audio.mp3", "download": "never"])
+        XCTAssertEqual(add, notice)
+        XCTAssertTrue(listen.store.items.isEmpty)
+        let clear = await failure(listen, "media_manage", ["action": "clear_history"])
+        XCTAssertEqual(clear, notice)
+    }
+
     func testSourceRegistryRetainsProviderAfterFactoryReturns() async throws {
         let listen = makeListen()
         let settings = DeviceToolsSettings(defaults: isolatedDefaults(),

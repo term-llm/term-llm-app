@@ -122,6 +122,8 @@ final class ListenTools {
         do {
             let added = try await listen.add(drafts, placement: placement, download: download, origin: server)
             result["added"] = .array(added.map(Self.item))
+        } catch ListenError.storageUnavailable(let reason) {
+            throw DeviceToolError(message: reason)
         } catch {
             throw DeviceToolError(message: "Added, but playback failed: \(error.localizedDescription)")
         }
@@ -245,6 +247,7 @@ final class ListenTools {
     }
 
     private func manage(_ args: Arguments) async throws -> JSONValue {
+        try store.requireAvailable()
         let valid = "one of \(Self.manageActions.joined(separator: ", "))"
         let action = try args.string("action", valid).lowercased()
         if action == "clear_history" {

@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 #if os(iOS)
 import UIKit
@@ -518,16 +519,18 @@ struct PhoneHubAgentConversationRow: View {
     private var captionColor: Color {
         conversation.needsInput ? .orange : (conversation.running ? .accentColor : .secondary)
     }
-    /// The time's cap height, from its exact font: `@ScaledMetric` drifts
-    /// from the real text size at accessibility sizes.
-    private var timeCapHeight: CGFloat {
+    /// Distance from the baseline to the visible centre of the timestamp.
+    /// Some locales use lowercase “pm”, whose descender sits below the digits.
+    private func timeCenterAboveBaseline(_ label: String) -> CGFloat {
         #if os(iOS)
         let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
-        return UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits).capHeight
+        let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
         #else
-        // Mac text styles have fixed sizes.
-        return NSFont.systemFont(ofSize: 12).capHeight
+        let font = NSFont.systemFont(ofSize: 12)
         #endif
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: label, attributes: [.font: font]))
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        return bounds.isEmpty ? font.capHeight / 2 : bounds.midY
     }
 
     var body: some View {
@@ -553,16 +556,17 @@ struct PhoneHubAgentConversationRow: View {
                         .foregroundStyle(.primary)
                         .lineLimit(AppPlatform.isMac ? 2 : 1)
                     Spacer(minLength: 8)
+                    let time = PhoneHubAgentDateGroup.timeLabel(conversation.lastActivity, now: now, calendar: .current)
                     // Waiting on you is not work in progress.
                     if conversation.running && !conversation.needsInput {
-                        let capHeight = timeCapHeight
+                        let center = timeCenterAboveBaseline(time)
                         ProgressView()
                             .controlSize(.mini)
                             // Its own baseline is its top edge, which hung it
                             // below the line; centre it on the time instead.
-                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + capHeight / 2 }
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + center }
                     }
-                    Text(PhoneHubAgentDateGroup.timeLabel(conversation.lastActivity, now: now, calendar: .current))
+                    Text(time)
                         .font(AppPlatform.isMac ? .system(size: 12) : .subheadline)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

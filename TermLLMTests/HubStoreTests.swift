@@ -794,6 +794,55 @@ final class HubStoreTests: XCTestCase {
         await fulfillment(of: [refreshed], timeout: 5)
     }
 
+    func testUnchangedFeedReconcilesAtOneMinuteAndRetriesFailedPanels() async {
+        let finished = expectation(description: "scripted feed completed")
+        let start = Date(timeIntervalSince1970: 1000)
+        var now = start
+        let client = MockHubClient()
+        let store = HubStore(client: client, pollInterval: 0.001, clock: { now })
+        defer { store.dispose() }
+        var step = 0
+        client.nodesResponse = { [unowned client] in
+            if client.listNodesCalls == 3 { throw serverError() }
+            return NodesResponse(nodes: [], resolverError: nil)
+        }
+        client.changesResponse = { [weak store, unowned client] since in
+            guard let store else { throw CancellationError() }
+            // Each request observes the previous tick after its panel tasks settle.
+            while store.nodesLoading || store.attentionLoading || store.delegationsLoading {
+                try Task.checkCancellation()
+                await Task.yield()
+            }
+            let reads = [client.listNodesCalls, client.listAttentionCalls, client.listDelegationsCalls]
+            defer { step += 1 }
+            switch step {
+            case 0:
+                XCTAssertNil(since)
+            case 1:
+                XCTAssertEqual(since, 7)
+                now = start.addingTimeInterval(59)
+            case 2:
+                XCTAssertEqual(reads, [1, 1, 1], "unchanged feed skips healthy panels")
+                now = start.addingTimeInterval(60)
+            case 3:
+                XCTAssertEqual(reads, [2, 2, 2], "reconcile at the deadline")
+                throw serverError()
+            case 4:
+                XCTAssertEqual(since, 7, "transient error must not disable the feed")
+                XCTAssertEqual(reads, [3, 3, 3], "feed errors fall back to a full poll")
+                XCTAssertNotNil(store.nodeError)
+            default:
+                XCTAssertEqual(reads, [4, 3, 3], "only the failed panel needs retrying")
+                XCTAssertNil(store.nodeError)
+                store.suspendPolling()
+                finished.fulfill()
+            }
+            return HubChangesResponse(version: 7)
+        }
+        store.start()
+        await fulfillment(of: [finished], timeout: 3)
+    }
+
     func testEarlyUnchangedLongPollDoesNotSpin() async {
         // A server/proxy that answers "no change" instantly must not busy-loop.
         var changesCalls = 0

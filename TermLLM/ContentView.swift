@@ -5,6 +5,31 @@ import UIKit
 import UserNotifications
 import WebKit
 
+/// Per-window ordering for native Chat opens. Issue a ticket before starting
+/// authentication, never inside the task: tasks can start or finish out of order.
+@MainActor
+final class ChatOpenIntent {
+    private var pending: (ticket: UUID, selection: UUID?)?
+
+    func begin(selection: UUID?) -> UUID {
+        let ticket = UUID()
+        pending = (ticket, selection)
+        return ticket
+    }
+
+    func invalidate() { pending = nil }
+
+    func selectionChanged(to selection: UUID?) {
+        if let pending, pending.selection != selection { invalidate() }
+    }
+
+    func consume(_ ticket: UUID, selection: UUID?) -> Bool {
+        guard let pending, pending.ticket == ticket else { return false }
+        invalidate()
+        return pending.selection == selection
+    }
+}
+
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("serverURL", store: HubFixture.defaults) private var serverURL = ""
@@ -39,6 +64,7 @@ struct ContentView: View {
     @State private var visitedTabs: Set<AppTab> = [.agents]
     @State private var playbackShelfState = MediaPlaybackShelf.State()
     @State private var retainedChat: ChatTabContext?
+    @State private var chatIntent = ChatOpenIntent()
     @State private var pendingChat: ChatTabContext?
     @State private var workspaceChosen = false
     @State private var hubRole: HubServerRole = .unknown
@@ -115,7 +141,7 @@ struct ContentView: View {
         }
         switch command {
         case .settings: openSettings()
-        case .back: backCount += 1
+        case .back: goBackInChat()
         case .zoomIn: macChatZoom = DesktopChatAppearance.adjusted(macChatZoom, by: 0.25)
         case .zoomOut: macChatZoom = DesktopChatAppearance.adjusted(macChatZoom, by: -0.25)
         case .resetZoom: macChatZoom = DesktopChatAppearance.defaultZoom
@@ -293,6 +319,8 @@ struct ContentView: View {
                 }
             }
         }
+        // Observe even a change away and back within one SwiftUI update.
+        .onReceive(connections.$selectedID) { chatIntent.selectionChanged(to: $0) }
         .onChange(of: connections.selectedID, initial: true) { _, id in
             HubCookieScopeRegistry.shared.selectedID = id
             guard !HubFixture.isEnabled else { return }
@@ -553,7 +581,7 @@ struct ContentView: View {
     }
 
     private func nativeTabs(_ url: URL?) -> some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: Binding(get: { selectedTab }, set: selectTab)) {
             tabContent {
                 phoneHome
             }
@@ -591,7 +619,6 @@ struct ContentView: View {
             .tag(AppTab.podcasts)
             .tabItem { tabLabel(.podcasts) }
         }
-        .onChange(of: selectedTab) { _, tab in selectTab(tab) }
         .onChange(of: shelfPlayback, initial: true) { _, playback in
             playbackShelfState.update(playback)
         }
@@ -648,6 +675,7 @@ struct ContentView: View {
     }
 
     private func selectTab(_ tab: AppTab) {
+        chatIntent.invalidate()
         visitedTabs.insert(tab)
         selectedTab = tab
         showingControls = false
@@ -806,7 +834,7 @@ struct ContentView: View {
             if let loadError {
                 recoveryScreen("Can't load server", symbol: "wifi.exclamationmark", message: loadError) {
                     if canGoBack {
-                        Button("Back") { backCount += 1 }
+                        Button("Back", action: goBackInChat)
                             .buttonStyle(.bordered)
                     }
                     Button("Retry") { self.loadError = nil; reloadCount += 1 }
@@ -905,9 +933,14 @@ struct ContentView: View {
         }
     }
 
+    private func goBackInChat() {
+        chatIntent.invalidate()
+        backCount += 1
+    }
+
     private func handleAppControl(_ action: AppControlAction) {
         switch action {
-        case .back: backCount += 1
+        case .back: goBackInChat()
         case .reload: reloadCount += 1
         case .music:
             if HubFixture.isEnabled { showingMusic = true } else { selectTab(.music) }
@@ -950,11 +983,15 @@ struct ContentView: View {
     }
 
     private func openPhoneChat(_ sourceID: UUID, _ destination: URL) {
+        let ticket = chatIntent.begin(selection: connections.selectedID)
         aggregate.synchronize(connections.connections.filter { $0.needsKindReview != true })
         guard let source = aggregate.source(sourceID), source.isActive, !source.browserRevoked else { return }
+        let epoch = source.authEpoch
         Task { @MainActor in
             await source.prepareBrowserAuthentication()
-            guard source.isActive, !source.browserRevoked,
+            guard chatIntent.consume(ticket, selection: connections.selectedID),
+                  source.authEpoch == epoch, source.isActive, !source.browserRevoked,
+                  connections.connections.contains(where: { $0.id == sourceID }),
                   aggregate.source(sourceID) === source else { return }
             // The selected URL mirror is committed before the destination. All
             // existing Listen/Push/Voice/device-tool paths observe this source.
@@ -1002,9 +1039,11 @@ struct ContentView: View {
 
     private func openManagedLocalChat(_ request: MacLocalServiceBridge.ChatRequest) {
         #if os(macOS)
+        let requestTicket = chatIntent.begin(selection: connections.selectedID)
         localAttachTask?.cancel()
         localServiceTask?.cancel()
         localServiceTask = Task { @MainActor in
+            guard chatIntent.consume(requestTicket, selection: connections.selectedID) else { return }
             do {
                 let connection = try connections.saveManagedLocalService(address: request.baseURL.absoluteString)
                 aggregate.synchronize(connections.connections.filter { $0.needsKindReview != true })
@@ -1012,11 +1051,14 @@ struct ContentView: View {
                     onboarding.chatFailed("Couldn’t open the This Mac connection. Try again.")
                     return
                 }
+                // Saving the first connection may itself have selected it.
+                let ticket = chatIntent.begin(selection: connections.selectedID)
                 guard let token = request.token else {
                     // Passkey: Chat asks for the browser sign-in when it needs
                     // one; a signed-out This Mac offers Sign In on Agents.
                     await source.retireManagedLocalBearer()
-                    guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
+                    guard chatIntent.consume(ticket, selection: connections.selectedID), !Task.isCancelled,
+                          source.isActive, aggregate.source(connection.id) === source else { return }
                     showingSettings = false
                     onboarding.chatOpened()
                     openPushOnConnection(connection.id, connection.url)
@@ -1025,7 +1067,8 @@ struct ContentView: View {
                 // Reopening This Mac with the same verified identity must not
                 // erase its isolated website preferences or retained document.
                 let authenticated = await source.authenticateManagedLocalService(token)
-                guard !Task.isCancelled, source.isActive, aggregate.source(connection.id) === source else { return }
+                guard chatIntent.consume(ticket, selection: connections.selectedID), !Task.isCancelled,
+                      source.isActive, aggregate.source(connection.id) === source else { return }
                 guard authenticated, source.authenticationError == nil, source.browserReady, !source.browserRevoked else {
                     macServices.error = "Could not authenticate the local service. Check Local Service diagnostics and try again."
                     onboarding.chatFailed("Couldn’t sign in to This Mac. Check Local Service or try again.")
@@ -1044,6 +1087,7 @@ struct ContentView: View {
     }
 
     private func openSettings() {
+        chatIntent.invalidate()
         showingControls = false
         showingSettings = true
         Task { await push.refreshAuthorization() }
@@ -1291,6 +1335,7 @@ struct ContentView: View {
         // Fixtures never register a push window; they run as a single key scene.
         guard voiceRequest == nil, effectiveScenePhase == .active, let windowID = pushWindowID ?? (isFixture ? "fixture" : nil),
               voiceLaunches.claim(id, windowID: windowID, isKeyScene: isFixture || push.isKeyScene(windowID)) else { return }
+        let ticket = chatIntent.begin(selection: connections.selectedID)
         guard let target = voiceTarget, let source = aggregate.source(target.sourceID), source.isActive,
               !source.browserRevoked,
               let destination = aggregate.destination(path: target.path, sourceID: source.id, nodeID: target.nodeID) else {
@@ -1314,6 +1359,10 @@ struct ContentView: View {
         Task { @MainActor in
             await source.prepareBrowserAuthentication()
             guard voiceLaunches.request == id else { return }
+            guard chatIntent.consume(ticket, selection: connections.selectedID) else {
+                voiceLaunches.finish()
+                return
+            }
             guard source.isActive, !source.browserRevoked, aggregate.source(source.id) === source else {
                 voiceLaunchError = "Connection authorization changed. Sign in again before starting voice."
                 voiceLaunches.finish()

@@ -580,7 +580,6 @@ final class DirectNodeClientTests: XCTestCase {
     // MARK: Attention limit clamping
 
     func testListAttentionLimitClampedHigh() async throws {
-        // listAttention makes 3 concurrent attention calls; serve all with empty pages
         let (client, transport) = makeClient { _ in jsonHTTP(attentionPageJSON()) }
         _ = try await client.listAttention(limit: 9999)
         // Both attention calls should have limit=500
@@ -613,16 +612,16 @@ final class DirectNodeClientTests: XCTestCase {
 
     // MARK: Attention kinds
 
-    func testListAttentionQueriesUnseenAndInputRequired() async throws {
+    func testListAttentionQueriesOnlyUnseenAndInputRequired() async throws {
         let (client, transport) = makeClient { _ in jsonHTTP(attentionPageJSON()) }
-        _ = try await client.listAttention(limit: 50)
-        let attentionPaths = transport.requests
-            .filter { $0.url.path.contains("/v1/attention") }
-            .map { $0.url.query ?? "" }
-        let hasUnseen = attentionPaths.contains { $0.contains("kind=unseen") }
-        let hasInput  = attentionPaths.contains { $0.contains("kind=input_required") }
-        XCTAssertTrue(hasUnseen,  "list_attention must query kind=unseen")
-        XCTAssertTrue(hasInput,   "list_attention must query kind=input_required")
+        let result = try await client.listAttention(limit: 50)
+        let requests = transport.requests.map { $0.url.path + "?" + ($0.url.query ?? "") }
+        XCTAssertEqual(requests.sorted(), [
+            "/direct/v1/attention?kind=input_required&limit=50",
+            "/direct/v1/attention?kind=unseen&limit=50"
+        ])
+        XCTAssertEqual(result.totalRunning, 0)
+        XCTAssertEqual(result.nodes.first?.runningCount, 0)
     }
 
     func testListNodeAttentionUsesGivenKind() async throws {
@@ -1117,9 +1116,11 @@ final class DirectNodeClientTests: XCTestCase {
         let (client, _) = makeClient { req in
             let query = req.url?.query ?? ""
             if query.contains("kind=unseen") { return jsonHTTP(unseenPage) }
-            return jsonHTTP(inputPage) // input_required and running both return empty
+            return jsonHTTP(inputPage)
         }
         let result = try await client.listAttention()
+        XCTAssertEqual(result.totalUnseen, 1)
+        XCTAssertEqual(result.nodes.first?.unseenCount, 1)
         XCTAssertEqual(result.inbox.count, 1)
         let item = result.inbox[0]
         XCTAssertEqual(item.nodeID, "direct-node")
@@ -1141,9 +1142,11 @@ final class DirectNodeClientTests: XCTestCase {
         let (client, _) = makeClient { req in
             let query = req.url?.query ?? ""
             if query.contains("kind=input_required") { return jsonHTTP(inputPage) }
-            return jsonHTTP(unseenPage) // unseen and running both return empty
+            return jsonHTTP(unseenPage)
         }
         let result = try await client.listAttention()
+        XCTAssertEqual(result.totalInputRequired, 1)
+        XCTAssertEqual(result.nodes.first?.inputRequiredCount, 1)
         XCTAssertEqual(result.inputRequired.count, 1)
         let ir = result.inputRequired[0]
         XCTAssertEqual(ir.sessionID, "sess-2")
@@ -1152,28 +1155,13 @@ final class DirectNodeClientTests: XCTestCase {
         XCTAssertEqual(ir.resumePath, "/direct/chat/sess-2")
     }
 
-    func testListAttentionRunningCountFromRunningKind() async throws {
-        // Running count comes from concurrent kind=running attention call (not sessions/status)
-        let runningItemJSON = """
-        {"session_id":"s1","short_title":"A","attention_seq":1}
-        """
-        let runningPage = attentionPageJSON(items: "[\(runningItemJSON)]")
-        let (client, _) = makeClient { req in
-            let query = req.url?.query ?? ""
-            if query.contains("kind=running") { return jsonHTTP(runningPage) }
-            return jsonHTTP(attentionPageJSON()) // unseen + input_required empty
-        }
-        let result = try await client.listAttention()
-        XCTAssertEqual(result.totalRunning, 1)
-    }
-
     func testListAttentionHasMorePropagated() async throws {
         let unseenPage = attentionPageJSON(hasMore: true)
         let inputPage  = attentionPageJSON(hasMore: false)
         let (client, _) = makeClient { req in
             let query = req.url?.query ?? ""
             if query.contains("kind=unseen") { return jsonHTTP(unseenPage) }
-            return jsonHTTP(inputPage) // input_required and running
+            return jsonHTTP(inputPage)
         }
         let result = try await client.listAttention()
         XCTAssertTrue(result.hasMore)
@@ -1209,7 +1197,6 @@ final class DirectNodeClientTests: XCTestCase {
     // MARK: Mounted path routing
 
     func testMountedAttentionPath() async throws {
-        // listAttention makes 3 concurrent attention calls; serve all with empty pages
         let (client, transport) = makeClient(base: "http://localhost:8767/work/") { _ in
             jsonHTTP(attentionPageJSON())
         }

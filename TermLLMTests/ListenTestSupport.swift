@@ -34,7 +34,14 @@ final class FakeListenEngine: ListenEngine {
 
     func pause() { playing = false }
 
-    func seek(to seconds: TimeInterval) async { currentTime = seconds }
+    var beforeNextSeekReturns: (@MainActor () async -> Void)?
+
+    func seek(to seconds: TimeInterval) async {
+        currentTime = seconds
+        let action = beforeNextSeekReturns
+        beforeNextSeekReturns = nil
+        await action?()
+    }
 
     func setRate(_ rate: Float) { rates.append(rate) }
 
@@ -72,14 +79,14 @@ func draft(_ name: String, title: String? = nil, host: String = "pod.example") -
 /// `server` stands in for the network; by default nothing is there (404).
 @MainActor
 func makeListen(engine: FakeListenEngine? = nil, cookies: FakeCookieJar? = nil,
-                directory: URL = temporaryDirectory(),
+                directory: URL = temporaryDirectory(), defaults: UserDefaults = isolatedDefaults(),
                 server: FakeMediaServer = FakeMediaServer(),
                 fetching: ListenFetching? = nil, artwork: ListenArtworkStore? = nil) -> Listen {
     let engine = engine ?? FakeListenEngine()
     let cookies = cookies ?? FakeCookieJar()
     return Listen(store: ListenStore(fileURL: directory.appending(path: "library.json")), engine: engine, cookies: cookies,
            server: { testServer }, artwork: artwork, downloadDirectory: directory.appending(path: "Downloads"),
-           fetching: fetching ?? server, retryDelays: [0.01, 0.01], defaults: isolatedDefaults())
+           fetching: fetching ?? server, retryDelays: [0.01, 0.01], defaults: defaults)
 }
 
 /// Serves files by byte range in place of the network, like a web server

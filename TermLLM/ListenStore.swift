@@ -33,6 +33,15 @@ final class ListenStore {
     /// Set when the saved library can't be written; changes stay in memory.
     private(set) var notice: String?
 
+    /// Only a complete library can establish which downloads are unreferenced.
+    private(set) var libraryAvailable = false
+
+    func requireAvailable() throws {
+        guard libraryAvailable else {
+            throw ListenError.storageUnavailable(notice ?? "The Listen library is unavailable. Reopen the app to retry.")
+        }
+    }
+
     @ObservationIgnored private let fileURL: URL
     @ObservationIgnored private let positionsURL: URL
     @ObservationIgnored private let persistence: ListenPersistence
@@ -305,25 +314,39 @@ final class ListenStore {
     }
 
     private func load() {
-        defer { loadPositions() }
         let data: Data
         do {
             data = try Data(contentsOf: fileURL)
         } catch CocoaError.fileReadNoSuchFile {
+            libraryAvailable = true
             return
         } catch {
-            notice = "The Listen library can't be opened right now (\(error.localizedDescription))."
+            persistence.disableWrites()
+            notice = "The Listen library can't be opened right now (\(error.localizedDescription)). Changes won't be saved."
             return
         }
         guard let body = try? Self.decoder.decode(Body.self, from: data) else {
             let backup = fileURL.deletingLastPathComponent()
                 .appending(path: "library-unreadable-\((Int(exactly: now().timeIntervalSince1970.rounded(.down)) ?? 0)).json")
-            persistence.setAside(at: backup)
-            notice = "The Listen library couldn't be read. It was kept as \(backup.lastPathComponent) and a new one started."
+            notice = "The Listen library couldn't be read. Trying to keep a backup."
+            persistence.setAside(at: backup) { [weak self] saved in
+                DispatchQueue.main.async { [weak self] in
+                    self?.libraryAvailable = saved
+                    self?.notice = saved
+                        ? "The Listen library couldn't be read. It was kept as \(backup.lastPathComponent) and a new one started."
+                        : "The Listen library couldn't be backed up. Changes won't be saved."
+                }
+            }
             return
         }
         var seen = Set<UUID>()
         items = body.items.compactMap(\.value).filter { seen.insert($0.id).inserted }
+        libraryAvailable = items.count == body.items.count
+        if !libraryAvailable {
+            persistence.disableWrites()
+            notice = "Some Listen items couldn't be read. Changes won't be saved."
+        }
+        loadPositions()
         for index in items.indices {
             if let duration = items[index].duration, !ListenMediaTime.validDuration(duration) { items[index].duration = nil }
             if !ListenMediaTime.validPosition(items[index].position) { items[index].position = 0 }
@@ -356,15 +379,28 @@ final class ListenStore {
     }()
 }
 
-/// Both library snapshots and position deltas use this one FIFO. Mutable state
-/// and encoders live exclusively on the queue; the lock-free MainActor facade
-/// only passes immutable Sendable snapshots. Normal and background saves never
+/// Recovery, library snapshots and position deltas use one FIFO. Only pending
+/// snapshots are shared, never the disk state or encoders. Normal saves never
 /// wait synchronously; willTerminate alone uses a bounded 1.5-second drain.
 private final class ListenPersistence: @unchecked Sendable {
     private let queue: DispatchQueue
     private let fileURL: URL
     private let positionsURL: URL
     private var positions: [String: TimeInterval] = [:]
+    private var writesDisabled = false
+
+    // A queued slot can be replaced until the worker takes it. Never hold the
+    // lock while encoding or doing I/O, or replace across a delta/drain marker.
+    private struct Snapshot: Sendable {
+        let items: [ListenItem]
+        let completion: @Sendable (String?) -> Void
+    }
+    private final class Slot: @unchecked Sendable {
+        let lock = NSLock()
+        var snapshot: Snapshot?
+        init(_ snapshot: Snapshot) { self.snapshot = snapshot }
+    }
+    @MainActor private var pending: Slot?
 
     init(fileURL: URL, positionsURL: URL, queue: DispatchQueue) {
         self.queue = queue
@@ -376,9 +412,10 @@ private final class ListenPersistence: @unchecked Sendable {
         queue.async { self.positions[id.uuidString] = position }
     }
 
-    func setPosition(_ position: TimeInterval, for id: UUID) {
+    @MainActor func setPosition(_ position: TimeInterval, for id: UUID) {
+        pending = nil
         queue.async {
-            guard self.positions[id.uuidString] != position else { return }
+            guard !self.writesDisabled, self.positions[id.uuidString] != position else { return }
             self.positions[id.uuidString] = position
             do {
                 try self.write(StoredPositions(version: 1, positions: self.positions), to: self.positionsURL)
@@ -388,27 +425,55 @@ private final class ListenPersistence: @unchecked Sendable {
         }
     }
 
-    func writeLibrary(_ items: [ListenItem], completion: @escaping @Sendable (String?) -> Void) {
+    @MainActor func writeLibrary(_ items: [ListenItem], completion: @escaping @Sendable (String?) -> Void) {
+        let snapshot = Snapshot(items: items, completion: completion)
+        if let pending, pending.lock.withLock({
+            guard pending.snapshot != nil else { return false }
+            pending.snapshot = snapshot
+            return true
+        }) { return }
+        let slot = Slot(snapshot)
+        pending = slot
         queue.async {
+            let snapshot = slot.lock.withLock {
+                defer { slot.snapshot = nil }
+                return slot.snapshot
+            }
+            guard let snapshot, !self.writesDisabled else { return }
             do {
-                try self.write(Stored(version: 1, items: items), to: self.fileURL)
+                try self.write(Stored(version: 1, items: snapshot.items), to: self.fileURL)
                 // Only a successful write subsumes older position deltas. A
                 // later delta is queued behind this removal and cannot be lost.
                 self.positions = [:]
                 try? FileManager.default.removeItem(at: self.positionsURL)
-                completion(nil)
+                snapshot.completion(nil)
             } catch {
                 listenLog.error("Listen library save failed: \(error.localizedDescription, privacy: .public)")
-                completion(error.localizedDescription)
+                snapshot.completion(error.localizedDescription)
             }
         }
     }
 
-    func setAside(at backup: URL) {
-        queue.async { try? FileManager.default.moveItem(at: self.fileURL, to: backup) }
+    func disableWrites() {
+        queue.async { self.writesDisabled = true }
     }
 
-    func whenDrained(_ completion: @escaping @Sendable () -> Void) { queue.async(execute: completion) }
+    func setAside(at backup: URL, completion: @escaping @Sendable (Bool) -> Void) {
+        queue.async {
+            do {
+                try FileManager.default.moveItem(at: self.fileURL, to: backup)
+                completion(true)
+            } catch {
+                self.writesDisabled = true
+                completion(false)
+            }
+        }
+    }
+
+    @MainActor func whenDrained(_ completion: @escaping @Sendable () -> Void) {
+        pending = nil
+        queue.async(execute: completion)
+    }
 
     private func write<Value: Encodable>(_ value: Value, to url: URL) throws {
         let encoder = JSONEncoder()

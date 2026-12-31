@@ -377,8 +377,6 @@ final class PeerConnectionInput: @unchecked Sendable {
         }
         if fire { handler() }
     }
-
-    func clearEOFHandlers() { lock.withLock { eofHandlers.removeAll() } }
 }
 
 // MARK: - Connection handler
@@ -417,19 +415,28 @@ final class PeerLoopbackConnection: @unchecked Sendable {
 
     /// Tear down immediately (revoke): cancels in-flight remote stream.
     func close() {
-        let cancel: (@Sendable () -> Void)? = lock.withLock {
-            if closed { return nil }
+        let (first, cancel): (Bool, (@Sendable () -> Void)?) = lock.withLock {
+            guard !closed else { return (false, nil) }
             closed = true
-            let c = activeCancel
-            activeCancel = nil
-            return c
+            defer { activeCancel = nil }
+            return (true, activeCancel)
         }
+        guard first else { return }
         cancel?()
         input.stop()
         stream.close()
     }
 
+    private func cancelActive() {
+        let cancel = lock.withLock {
+            defer { activeCancel = nil }
+            return activeCancel
+        }
+        cancel?()
+    }
+
     func serve() async {
+        input.onEOF { [weak self] in self?.close() }
         input.start()
         var parser = PeerLoopbackRequestParser(maxBodyBytes: configuration.limits.maxRequestBodyBytes)
         defer { close() }
@@ -485,10 +492,29 @@ final class PeerLoopbackConnection: @unchecked Sendable {
             header: PeerHeaderFilter.outbound(request.header, policy: configuration.cookiePolicy,
                                               upstreamOrigin: configuration.upstreamOrigin),
             body: request.body)
+        // Publish cancellation before close() can observe the pending request.
+        // Once headers arrive, swap the task for the response under the same
+        // lock. A late success after cancellation still owns a remote stream.
+        let pending = lock.withLock { () -> Task<PeerHTTPResponse, Error>? in
+            guard !closed else { return nil }
+            let task = Task { [forwarder, configuration] in
+                try Task.checkCancellation()
+                return try await forwarder.forward(forwarded, headTimeout: configuration.headTimeout)
+            }
+            activeCancel = { task.cancel() }
+            return task
+        }
+        guard let pending else { return false }
+        defer { lock.withLock { activeCancel = nil } }
         let response: PeerHTTPResponse
         do {
-            response = try await forwarder.forward(forwarded, headTimeout: configuration.headTimeout)
+            response = try await withTaskCancellationHandler {
+                try await pending.value
+            } onCancel: {
+                self.close()
+            }
         } catch {
+            guard !lock.withLock({ closed }) else { return false }
             let status: Int
             switch error as? PeerWireError {
             case .timedOut?: status = 504
@@ -506,12 +532,8 @@ final class PeerLoopbackConnection: @unchecked Sendable {
             activeCancel = response.cancel
             return true
         }
-        guard accepted, isAuthorized() else { response.cancel(); return false }
-        input.onEOF { response.cancel() }
-        defer {
-            input.clearEOFHandlers()
-            lock.withLock { activeCancel = nil }
-        }
+        guard accepted else { response.cancel(); return false }
+        guard isAuthorized() else { cancelActive(); return false }
 
         let noBody = isHead || response.status == 204 || response.status == 304 || (100..<200).contains(response.status)
         let chunked = !noBody && request.version == "HTTP/1.1"
@@ -522,11 +544,11 @@ final class PeerLoopbackConnection: @unchecked Sendable {
         do {
             try await stream.write(Self.head(status: response.status, header: header))
             if noBody {
-                response.cancel()  // nothing will be relayed; release the remote stream
+                cancelActive()  // nothing will be relayed; release the remote stream
                 return persistent
             }
             for try await chunk in response.body where !chunk.isEmpty {
-                guard isAuthorized() else { response.cancel(); return false }
+                guard isAuthorized() else { cancelActive(); return false }
                 if chunked {
                     var framed = Data(String(chunk.count, radix: 16).utf8)
                     framed.append(contentsOf: [0x0D, 0x0A])
@@ -542,7 +564,7 @@ final class PeerLoopbackConnection: @unchecked Sendable {
         } catch {
             // Mid-stream failure: abort the connection without a terminating
             // chunk so WebKit observes a truncated (failed) response.
-            response.cancel()
+            cancelActive()
             return false
         }
     }

@@ -9,6 +9,46 @@ import XCTest
 final class BrowserLifecycleTests: XCTestCase {
     private let server = URL(string: "https://example.com/ui/")!
 
+    // Drive the exact commit gate on either side of authentication directly.
+    // No scheduler timing, WebKit load or network completion is involved.
+    func testLatestChatOpenWinsInEitherAuthenticationCompletionOrder() {
+        let intent = ChatOpenIntent()
+        let selection = UUID()
+        for newestFirst in [true, false] {
+            let older = intent.begin(selection: selection)
+            let newer = intent.begin(selection: selection)
+            let completions = newestFirst ? [newer, older] : [older, newer]
+            let committed = completions.filter { intent.consume($0, selection: selection) }
+            XCTAssertEqual(committed, [newer])
+            XCTAssertFalse(intent.consume(newer, selection: selection))
+        }
+    }
+
+    func testChatOpenCannotOverrideNewSelectionOrReviveAfterReselection() {
+        let intent = ChatOpenIntent()
+        let original = UUID(), other = UUID()
+        let first = intent.begin(selection: original)
+        XCTAssertFalse(intent.consume(first, selection: other), "Selection can change before the observer runs")
+
+        let second = intent.begin(selection: original)
+        intent.selectionChanged(to: other)
+        intent.selectionChanged(to: original)
+        XCTAssertFalse(intent.consume(second, selection: original))
+
+        let third = intent.begin(selection: original)
+        intent.selectionChanged(to: original)
+        XCTAssertTrue(intent.consume(third, selection: original))
+    }
+
+    func testNavigationInvalidatesPendingChatWithoutBlockingNextOpen() {
+        let intent = ChatOpenIntent()
+        let abandoned = intent.begin(selection: nil)
+        intent.invalidate()
+        XCTAssertFalse(intent.consume(abandoned, selection: nil))
+        let next = intent.begin(selection: nil)
+        XCTAssertTrue(intent.consume(next, selection: nil))
+    }
+
     private final class State {
         var loading = false
         var canGoBack = false

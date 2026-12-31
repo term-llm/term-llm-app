@@ -218,6 +218,7 @@ final class LinkedDevicesRuntime: ObservableObject {
         var enrollmentExistingSource = false
         var enrollmentTransportLost = false
         var attempt = 0
+        var connectedAt: ContinuousClock.Instant?
         var terminal = false
         var enrolling = false
         /// Closes `live` once the app has been in the background for the grace.
@@ -238,6 +239,7 @@ final class LinkedDevicesRuntime: ObservableObject {
     private var capturing: Set<UUID> = []
     private let grace: Duration
     private let now: () -> ContinuousClock.Instant
+    private let sleepBeforeRetry: @MainActor (UInt64) async -> Void
     private let capabilityResolver: @Sendable (any HubTransport, URL) async -> LinkedDevicesHostCapabilities?
 
     #if canImport(Security)
@@ -255,6 +257,7 @@ final class LinkedDevicesRuntime: ObservableObject {
          makeListener: @escaping () -> any PeerLoopbackListening = { PeerNWLoopbackListener() },
          backgroundGrace: Duration = LinkedDevicesRuntime.backgroundGrace,
          now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+         sleepBeforeRetry: @escaping @MainActor (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
          capabilityResolver: @escaping @Sendable (any HubTransport, URL) async -> LinkedDevicesHostCapabilities? = {
              await LinkedDevicesHostCapabilities.resolve(over: $0, mount: $1)
          }) {
@@ -265,6 +268,7 @@ final class LinkedDevicesRuntime: ObservableObject {
         self.makeListener = makeListener
         grace = backgroundGrace
         self.now = now
+        self.sleepBeforeRetry = sleepBeforeRetry
         pathMonitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor [weak self] in self?.networkChanged(path.status == .satisfied) }
         }
@@ -722,6 +726,8 @@ final class LinkedDevicesRuntime: ObservableObject {
             return
         }
         let delay: UInt64 = immediate ? 0 : Self.backoffNanoseconds(attempt: entry.attempt)
+        if !immediate { entry.attempt += 1 }
+        let sleepBeforeRetry = self.sleepBeforeRetry
         let token = UUID()
         // Reserve the attempt before yielding to storage. Foreground/network
         // callbacks must not launch duplicate reads or connection attempts.
@@ -730,7 +736,7 @@ final class LinkedDevicesRuntime: ObservableObject {
         let sourceID = entry.connection.id
         let connection = entry.connection
         entry.task = Task { @MainActor [weak self, weak entry] in
-            if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+            if delay > 0 { await sleepBeforeRetry(delay) }
             guard let self, let entry,
                   self.revalidatePendingStart(sourceID: sourceID, token: token, expected: connection,
                                               cancelled: Task.isCancelled),
@@ -779,7 +785,8 @@ final class LinkedDevicesRuntime: ObservableObject {
                     self.statuses[sourceID] = .failed(Self.safeMessage(error))
                     return
                 }
-                entry.attempt += 1
+                // Keep the two-second minimum for a failed handshake.
+                entry.attempt = max(1, entry.attempt)
                 self.statuses[sourceID] = .failed(Self.safeMessage(error))
                 self.startIfEligible(entry, immediate: false)
             }
@@ -844,7 +851,6 @@ final class LinkedDevicesRuntime: ObservableObject {
             entry.live = live
             entry.bridge = bridge
             entry.task = nil
-            entry.attempt = 0
             installTransport(live, for: entry, token: token)
         } catch {
             // The bridge can see its first request as soon as it activates,
@@ -862,6 +868,7 @@ final class LinkedDevicesRuntime: ObservableObject {
         let sourceID = entry.connection.id
         let transport = WebRTCHubTransport(forwarder: live.forwarder, authorization: live.authorization,
                                             hubBaseURL: entry.connection.url)
+        entry.connectedAt = now()
         entry.transport.install(transport)
         // Local authorization loss retires this transport, not the saved
         // grant. Normal teardown removes the observer before closing.
@@ -988,6 +995,13 @@ final class LinkedDevicesRuntime: ObservableObject {
     }
 
     private func tearDownConnection(_ entry: Entry) {
+        // A successful handshake can still be followed immediately by a 401.
+        // Only forgive previous retries after a full maximum backoff interval
+        // online. Check at teardown so no timer can outlive its generation.
+        if let connectedAt = entry.connectedAt, now() - connectedAt >= .seconds(30) {
+            entry.attempt = 0
+        }
+        entry.connectedAt = nil
         entry.task?.cancel()
         entry.task = nil
         cancelBackgroundClose(entry)

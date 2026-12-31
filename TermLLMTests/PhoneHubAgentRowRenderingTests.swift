@@ -11,8 +11,17 @@ final class PhoneHubAgentRowRenderingTests: XCTestCase {
     /// A spinner's text baseline is its top edge: aligned like text, it hung
     /// below the title line and pushed the caption down.
     func testRunningSpinnerIsCentredOnTheTimeAtEveryTextSize() async throws {
+        // Exercise both day periods regardless of when the suite runs. A lowercase
+        // “pm” adds a descender that “am” and 24-hour labels don't have.
+        for hour in [9, 17] {
+            let time = try XCTUnwrap(Calendar.current.date(bySettingHour: hour, minute: 8, second: 0, of: now))
+            try await verifySpinner(at: time)
+        }
+    }
+
+    private func verifySpinner(at time: Date) async throws {
         let running = PhoneHubAgentConversation(id: "run", title: "Visible thinking web UI mockup",
-                                                lastActivity: now, unseen: true, running: true)
+                                                lastActivity: time, unseen: true, running: true)
         var waiting = running
         waiting.needsInput = true // The same two lines, without a spinner.
         for size in [DynamicTypeSize.xSmall, .large, .accessibility3] {

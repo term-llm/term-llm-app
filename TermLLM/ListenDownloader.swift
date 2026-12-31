@@ -44,6 +44,8 @@ final class ListenDownloader {
     /// player holds them; they let a new download carry on instead.
     @ObservationIgnored private var streams: [UUID: WeakTransfer] = [:]
     @ObservationIgnored private var watchers: [UUID: Task<Void, Never>] = [:]
+    /// FIFO for whole-file slots. A waiting item can already have a bounded
+    /// transfer serving playback; only startWaiting promotes it.
     @ObservationIgnored private var waiting: [UUID] = []
     /// Downloads started only to cache what's streaming.
     @ObservationIgnored private var forPlayback: Set<UUID> = []
@@ -59,7 +61,7 @@ final class ListenDownloader {
         self.directory = directory
         self.fetching = fetching
         self.retryDelays = retryDelays
-        removeStrayPartials()
+        if store.libraryAvailable { removeStrayPartials() }
     }
 
     nonisolated static var defaultDirectory: URL {
@@ -120,27 +122,28 @@ final class ListenDownloader {
     /// playback; the file goes once the item is played.
     func download(_ id: UUID, forPlayback: Bool = false) {
         guard let item = store.item(id) else { return }
-        if !forPlayback {
-            // Asked for explicitly: keep it, even if it started as a cache.
-            self.forPlayback.remove(id)
-            if item.cachedForPlayback == true { store.update(id) { $0.cachedForPlayback = nil } }
+        if !forPlayback, item.cachedForPlayback == true {
+            store.update(id) { $0.cachedForPlayback = nil }
         }
         guard item.download != .downloaded || localURL(for: item) == nil else { return }
-        if let transfer = transfers[id] {
-            if !forPlayback { transfer.setSaving(true) }
+        if waiting.contains(id) {
+            if !forPlayback { self.forPlayback.remove(id) }
             return
         }
-        if waiting.contains(id) { return }
-        if forPlayback { self.forPlayback.insert(id) }
-        if let stream = streams.removeValue(forKey: id)?.transfer {
-            // Saving stopped while it played: carry on with the same transfer.
-            stream.setSaving(true, playbackOnly: forPlayback)
-            track(stream, for: id)
-            return
+        if transfers[id] != nil {
+            // Explicitly saving a cache must acquire a slot like any other save.
+            guard !forPlayback, self.forPlayback.remove(id) != nil else { return }
+        } else if forPlayback {
+            self.forPlayback.insert(id)
         }
         store.update(id) { $0.download = .queued; $0.downloadError = nil }
         waiting.append(id)
         startWaiting()
+        if let stream = streams.removeValue(forKey: id)?.transfer {
+            // Still queued after saving was restarted during playback.
+            stream.setSaving(true, playbackOnly: true)
+            track(stream, for: id)
+        }
     }
 
     func isCachingForPlayback(_ id: UUID) -> Bool { forPlayback.contains(id) }
@@ -272,13 +275,16 @@ final class ListenDownloader {
     /// or letting old completion callbacks update a replacement transfer.
     private func retirePlaybackCaches(except current: UUID) async {
         var retired: [UUID] = []
-        for id in forPlayback where id != current {
-            waiting.removeAll { $0 == id }
+        let bounded = forPlayback.union(transfers.keys.filter { isBounded($0) })
+        for id in bounded where id != current {
+            if forPlayback.contains(id) { waiting.removeAll { $0 == id } }
             stopWatching(id)
             if let transfer = transfers.removeValue(forKey: id) {
                 seal(transfer, keepingPartial: true)
                 retired.append(id)
             }
+            // Preserve the position and intent of an explicit offline save.
+            if waiting.contains(id) { continue }
             if let item = store.item(id), item.download == .queued || item.download == .downloading {
                 store.update(id) { $0.download = .none; $0.downloadError = nil }
             }
@@ -293,20 +299,30 @@ final class ListenDownloader {
     private func transferForPlayback(_ item: ListenItem) -> ListenTransfer {
         if let transfer = transfers[item.id] { return transfer }
         if let stream = streams[item.id]?.transfer { return stream }
-        let queued = waiting.contains(item.id)
-        waiting.removeAll { $0 == item.id }
-        if !queued { forPlayback.insert(item.id) }
+        if !waiting.contains(item.id) { forPlayback.insert(item.id) }
         return begin(item)
+    }
+
+    private func isBounded(_ id: UUID) -> Bool {
+        forPlayback.contains(id) || waiting.contains(id)
     }
 
     private func startWaiting() {
         // The current playback cache may stay idle/partial indefinitely.
         // It must not occupy a whole-file download queue slot.
-        while transfers.keys.filter({ !forPlayback.contains($0) }).count < Self.maxConcurrent,
+        while transfers.keys.filter({ !isBounded($0) }).count < Self.maxConcurrent,
               let index = waiting.firstIndex(where: { sealing[$0] == nil }) {
             let id = waiting.remove(at: index)
             guard let item = store.item(id) else { continue }
-            begin(item)
+            if let transfer = transfers[id] {
+                transfer.setSaving(true, playbackOnly: forPlayback.contains(id))
+                store.update(id) { $0.download = .downloading }
+            } else if let transfer = streams.removeValue(forKey: id)?.transfer {
+                transfer.setSaving(true, playbackOnly: forPlayback.contains(id))
+                track(transfer, for: id)
+            } else {
+                begin(item)
+            }
         }
     }
 
@@ -316,7 +332,7 @@ final class ListenDownloader {
         let sourceID = item.sourceID
         let transfer = ListenTransfer(
             id: item.id, remote: transferURL(for: item), directory: directory, fetching: fetching,
-            retryDelays: retryDelays, playbackOnly: forPlayback.contains(item.id),
+            retryDelays: retryDelays, playbackOnly: isBounded(item.id),
             makeRequest: { [weak self] url in
                 await self?.request(for: url, sameServer: sameServer, sourceID: sourceID) ?? URLRequest(url: url)
             },
@@ -330,7 +346,8 @@ final class ListenDownloader {
 
     private func track(_ transfer: ListenTransfer, for id: UUID) {
         transfers[id] = transfer
-        store.update(id) { $0.download = .downloading; $0.downloadError = nil }
+        let queued = waiting.contains(id)
+        store.update(id) { $0.download = queued ? .queued : .downloading; $0.downloadError = nil }
         watchers[id]?.cancel()
         progress[id] = Progress()
         watchers[id] = Task { [weak self, weak transfer] in
@@ -363,6 +380,7 @@ final class ListenDownloader {
             return
         }
         transfers[id] = nil
+        waiting.removeAll { $0 == id }
         stopWatching(id)
         defer { startWaiting() }
         switch result {

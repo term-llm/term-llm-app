@@ -365,6 +365,39 @@ final class PeerTransportTests: XCTestCase {
         }
     }
 
+    func testLoopbackDisconnectCancelsRequestBeforeHeaders() async throws {
+        let channel = ControlledRuntimeTestChannel()
+        let multiplexer = PeerHTTPMultiplexer(channel: channel)
+        defer { multiplexer.close() }
+        let stream = ConnectedLoopbackStream()
+        let connection = stream.connection(forwarder: multiplexer)
+        let finished = expectation(description: "serve returned without headers")
+        Task { await connection.serve(); finished.fulfill() }
+        await channel.waitForSentFrames(1)
+        let request = try XCTUnwrap(channel.sentFrames.first)
+        stream.disconnect()
+        await fulfillment(of: [finished], timeout: 2)
+
+        XCTAssertEqual(channel.sentFrames.map(\.type), [.request, .cancel])
+        XCTAssertEqual(channel.sentFrames.last?.id, request.id)
+        XCTAssertEqual(multiplexer.openStreamCount, 0)
+        XCTAssertTrue(stream.written.isEmpty)
+    }
+
+    func testLoopbackCloseCancelsLateResponseExactlyOnce() async {
+        let stream = ConnectedLoopbackStream()
+        let forwarder = LateLoopbackForwarder()
+        defer { forwarder.waiting.continuation.finish() }
+        let connection = stream.connection(forwarder: forwarder)
+        let finished = expectation(description: "late response discarded")
+        Task { await connection.serve(); finished.fulfill() }
+        await fulfillment(of: [forwarder.started], timeout: 2)
+        connection.close()
+        connection.close()
+        await fulfillment(of: [forwarder.cancelled, finished], timeout: 2)
+        XCTAssertTrue(stream.written.isEmpty)
+    }
+
     func testLoopbackStreamsChunksWithoutStrippingSignedBasePath() async throws {
         let port: UInt16 = 43215
         let capability = "secret"
@@ -377,7 +410,7 @@ final class PeerTransportTests: XCTestCase {
             "\r\n",
         ].joined().utf8)
         XCTAssertEqual(Data(request.suffix(4)), Data([0x0D, 0x0A, 0x0D, 0x0A]))
-        let stream = MemoryPeerByteStream(input: request)
+        let stream = ConnectedLoopbackStream(input: request)
         let forwarder = LinkedDevicesForwarder(chunks: [Data("one".utf8), Data("two".utf8)])
         let configuration = PeerLoopbackConnection.Configuration(
             gate: PeerLoopbackGate(port: port, capability: capability, scopePrefix: "/chat"))
@@ -412,7 +445,7 @@ final class PeerTransportTests: XCTestCase {
         try channel.deliver(PeerFrame(type: .responseStart, id: streamID, status: 200))
         let streamResponse = try await sse.value
 
-        let stream = MemoryPeerByteStream(input: Data((
+        let stream = ConnectedLoopbackStream(input: Data((
             "GET /chat/assets/app.js HTTP/1.1\r\nHost: localhost:\(endpoint.port)\r\n" +
             "Cookie: \(endpoint.cookieName)=\(endpoint.capability)\r\n\r\n"
         ).utf8))
@@ -444,7 +477,7 @@ final class PeerTransportTests: XCTestCase {
                 "Connection: close\r\n",
                 "\r\n",
             ].joined().utf8)
-            let stream = MemoryPeerByteStream(input: request)
+            let stream = ConnectedLoopbackStream(input: request)
             let forwarder = LinkedDevicesForwarder(
                 chunks: [partial], bodyError: PeerWireError.channelClosed, contentType: contentType)
             let connection = PeerLoopbackConnection(
@@ -696,4 +729,49 @@ private func XCTAssertThrowsErrorAsync<T>(_ expression: @autoclosure () async th
         _ = try await expression()
         XCTFail("Expected error", file: file, line: line)
     } catch {}
+}
+
+/// Keep the read side open after the request, as a browser awaiting a response does.
+private final class ConnectedLoopbackStream: PeerByteStream, Sendable {
+    private let memory: MemoryPeerByteStream
+    private let eof = AsyncStream<Void>.makeStream()
+
+    init(input: Data = Data(("GET /chat HTTP/1.1\r\nHost: localhost:43215\r\n" +
+                             "Cookie: termllm_peer_43215=secret\r\n\r\n").utf8)) {
+        memory = MemoryPeerByteStream(input: input)
+    }
+
+    func connection(forwarder: PeerHTTPForwarding) -> PeerLoopbackConnection {
+        PeerLoopbackConnection(stream: self, forwarder: forwarder,
+                               configuration: .init(gate: .init(port: 43215, capability: "secret", scopePrefix: "/")),
+                               isAuthorized: { true })
+    }
+
+    func read(maxLength: Int) async throws -> Data? {
+        if let data = try await memory.read(maxLength: maxLength) { return data }
+        for await _ in eof.stream {}
+        return nil
+    }
+
+    func disconnect() { eof.continuation.finish() }
+    func close() { disconnect(); memory.close() }
+    func write(_ data: Data) async throws { try await memory.write(data) }
+    var written: Data { memory.written }
+    var closed: Bool { memory.closed }
+}
+
+private final class LateLoopbackForwarder: PeerHTTPForwarding, Sendable {
+    let waiting = AsyncStream<Void>.makeStream()
+    let started = XCTestExpectation(description: "waiting for headers")
+    let cancelled = XCTestExpectation(description: "late stream cancelled")
+
+    func forward(_ request: PeerHTTPRequest, headTimeout: TimeInterval?) async throws -> PeerHTTPResponse {
+        cancelled.assertForOverFulfill = true
+        started.fulfill()
+        // Simulate headers winning the race with upstream cancellation.
+        for await _ in waiting.stream {}
+        guard Task.isCancelled else { throw PeerWireError.timedOut }
+        return PeerHTTPResponse(status: 200, header: PeerHeader(), body: .fixed([]),
+                                cancel: { [cancelled] in cancelled.fulfill() })
+    }
 }

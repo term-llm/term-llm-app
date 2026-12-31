@@ -89,6 +89,7 @@ final class Listen {
     /// Adds items; `.now` starts the first one.
     @discardableResult
     func add(_ drafts: [ListenDraft], placement: ListenStore.Placement, download: DownloadPolicy = .auto, origin: ListenServer? = nil) async throws -> [ListenItem] {
+        try store.requireAvailable()
         let owner = origin ?? server()
         let bound = drafts.map { draft -> ListenDraft in
             var draft = draft
@@ -110,6 +111,7 @@ final class Listen {
     }
 
     func remove(_ ids: [UUID]) throws {
+        try store.requireAvailable()
         let doomed = store.items.filter { ids.contains($0.id) }
         guard doomed.count == Set(ids).count else {
             let known = Set(doomed.map(\.id))
@@ -123,6 +125,7 @@ final class Listen {
 
     /// Marks played or archived, moving on if one of them is playing.
     func finish(_ ids: [UUID], as status: ListenItem.Status) async throws {
+        try store.requireAvailable()
         try store.setStatus(ids, status)
         if let current = player.currentID, ids.contains(current) {
             await player.didFinishElsewhere(current)
@@ -131,6 +134,7 @@ final class Listen {
     }
 
     func clearHistory() {
+        guard store.libraryAvailable else { return }
         let removed = store.clearHistory()
         downloader.removeFiles(for: removed)
         artwork.prune(keeping: store.items)

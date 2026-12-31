@@ -327,6 +327,33 @@ final class ListenTransferTests: XCTestCase {
         XCTAssertEqual(try contents(outcome.saved), body)
     }
 
+    func testReplayedPrefixExhaustsRetriesWithAndWithoutValidator() async throws {
+        for etag in ["\"v1\"", nil] {
+            let server = FakeMediaServer()
+            server.serve(url, .init(body: mediaBody(256 << 10), etag: etag, ranges: false))
+            // An unexpected fourth request would succeed instead of hanging the test.
+            for _ in 0..<3 { server.dropNext(after: 128 << 10) }
+            let (transfer, outcome) = transfer(server, retryDelays: [0, 0])
+            transfer.start()
+            await eventually { outcome.result != nil }
+            XCTAssertEqual((outcome.error as? URLError)?.code, .networkConnectionLost)
+            XCTAssertEqual(server.requests.count, 3)
+            XCTAssertEqual(transfer.progress.received, 128 << 10)
+        }
+    }
+
+    func testLongerPrefixesResetRetriesEvenWithoutValidator() async throws {
+        let body = mediaBody(256 << 10)
+        let server = FakeMediaServer()
+        server.serve(url, .init(body: body, etag: nil, ranges: false))
+        for prefix in [64, 128, 192] { server.dropNext(after: prefix << 10) }
+        let (transfer, outcome) = transfer(server, retryDelays: [0])
+        transfer.start()
+        await eventually { outcome.result != nil }
+        XCTAssertEqual(try contents(outcome.saved), body)
+        XCTAssertEqual(server.requests.count, 4)
+    }
+
     func testDroppedConnectionCarriesOnWhereItStopped() async throws {
         let body = mediaBody(2 << 20)
         let server = FakeMediaServer()
@@ -1042,5 +1069,76 @@ private final class ListenUsageProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {
         guard let url = request.url else { return }
         _ = Self.lock.withLock { Self.pendingFailures.removeValue(forKey: url) }
+    }
+}
+
+@MainActor
+final class ListenDownloaderTests: XCTestCase {
+    /// Hold every background save until explicitly cancelled. Only the episode
+    /// under test gets a response, so no timer can accidentally free a slot.
+    private struct Fetching: ListenFetching {
+        let episode: URL
+        let server: FakeMediaServer
+
+        func start(_ request: URLRequest, queue: DispatchQueue,
+                   events: @escaping @Sendable (ListenFetchEvent) -> Void) -> @Sendable () -> Void {
+            guard request.url == episode else { return {} }
+            return server.start(request, queue: queue, events: events)
+        }
+    }
+
+    func testPlayingQueuedEpisodeKeepsFIFOAndPromotesSameTransfer() async throws {
+        try await verifyPromotion(queueBeforePlaying: true)
+    }
+
+    func testSavingCurrentPlaybackCacheWaitsForWholeFileSlot() async throws {
+        try await verifyPromotion(queueBeforePlaying: false)
+    }
+
+    private func verifyPromotion(queueBeforePlaying: Bool) async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ListenStore(fileURL: directory.appending(path: "library.json"))
+        let limit = ListenDownloader.maxConcurrent
+        let items = store.add((0..<(limit + 2)).map { draft("episode-\($0)") }, placement: .end)
+        let episode = items[limit + 1]
+        let server = FakeMediaServer()
+        let window = ListenTransfer.playbackLookahead
+        let body = Data(repeating: 42, count: Int(window) + 65536)
+        server.serve(episode.url, .init(body: body))
+        let downloader = ListenDownloader(store: store, cookies: FakeCookieJar(), server: { nil },
+                                          directory: directory.appending(path: "Downloads"),
+                                          fetching: Fetching(episode: episode.url, server: server))
+        defer { downloader.removeFiles(for: items) }
+        for item in items.prefix(limit + 1) { downloader.download(item.id) }
+        if queueBeforePlaying { downloader.download(episode.id) }
+        let source = await downloader.source(for: episode)
+        let transfer = try XCTUnwrap(source.transfer)
+        if !queueBeforePlaying { XCTAssertTrue(downloader.isCachingForPlayback(episode.id)) }
+        downloader.download(episode.id)
+        XCTAssertFalse(downloader.isCachingForPlayback(episode.id))
+        XCTAssertEqual(store.item(episode.id)?.download, .queued)
+        XCTAssertEqual(downloader.activeCount, limit + 1)
+        let read = FakeRead(0, length: 1024)
+        transfer.read(read)
+        try await pollUntil(timeout: .seconds(5), interval: .milliseconds(10)) {
+            read.finished && transfer.progress.received >= window
+        }
+        XCTAssertEqual(read.data, body.prefix(1024))
+        XCTAssertEqual(server.ranges(for: episode.url), ["bytes=0-\(window - 1)"])
+
+        downloader.cancel(items[0].id)
+        XCTAssertEqual(store.item(items[limit].id)?.download, .downloading)
+        XCTAssertEqual(store.item(episode.id)?.download, .queued)
+        downloader.cancel(items[1].id)
+        XCTAssertEqual(store.item(episode.id)?.download, .downloading)
+        XCTAssertEqual(downloader.activeCount, limit)
+        try await pollUntil(timeout: .seconds(5), interval: .milliseconds(10)) {
+            store.item(episode.id)?.download == .downloaded
+        }
+        XCTAssertEqual(transfer.progress.received, Int64(body.count))
+        XCTAssertEqual(server.ranges(for: episode.url), ["bytes=0-\(window - 1)", "bytes=\(window)-"])
+        XCTAssertEqual(server.bytesSent, body.count)
+        XCTAssertNil(store.item(episode.id)?.cachedForPlayback)
     }
 }

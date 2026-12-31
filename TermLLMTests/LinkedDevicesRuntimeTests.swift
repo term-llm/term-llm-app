@@ -467,6 +467,7 @@ private final class RuntimeTestClock {
 extension LinkedDevicesRuntimeTests {
     private func connectedRuntime(seed: UInt8, grace: Duration,
                                   clock: RuntimeTestClock? = nil,
+                                  sleepBeforeRetry: @escaping @MainActor (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
                                   capabilityResolver: (@Sendable (any HubTransport, URL) async -> LinkedDevicesHostCapabilities?)? = nil) async throws
         -> (LinkedDevicesRuntime, CountingRuntimeTestConnector, HubConnection) {
         let identities = LinkedDevicesIdentityStore(storage: LinkedDevicesMemoryStorage())
@@ -485,6 +486,7 @@ extension LinkedDevicesRuntimeTests {
         let runtime = LinkedDevicesRuntime(identities: identities, connector: connector,
                                            makeListener: { ImmediateLoopbackListener() }, backgroundGrace: grace,
                                            now: { clock?.now ?? ContinuousClock.now },
+                                           sleepBeforeRetry: sleepBeforeRetry,
                                            capabilityResolver: capabilityResolver ?? { _, _ in nil })
         runtime.synchronize([source])
         try await waitUntil { runtime.status(for: source.id).isConnected }
@@ -978,6 +980,37 @@ extension LinkedDevicesRuntimeTests {
         resolver.release()
         try await waitUntil { runtime.capabilities[source.id] == .unsupported }
         XCTAssertFalse(runtime.advertisesDeviceTools(for: source), "a definitive no disables tools")
+    }
+
+    func testRepeatedCapability401BacksOffUntilConnectionIsStable() async throws {
+        let clock = RuntimeTestClock()
+        var delays: [UInt64] = []
+        let (runtime, connector, source) = try await connectedRuntime(
+            seed: 0x99, grace: .seconds(60), clock: clock,
+            sleepBeforeRetry: { delay in
+                delays.append(delay)
+                clock.now += .nanoseconds(Int64(delay))
+            }, capabilityResolver: { transport, mount in
+                await LinkedDevicesHostCapabilities.resolve(over: transport, mount: mount, retryDelays: [])
+            })
+        defer { runtime.synchronize([]) }
+
+        let expectedSeconds: [UInt64] = [1, 2, 4, 8, 16, 30, 30, 1]
+        for (index, seconds) in expectedSeconds.enumerated() {
+            try await waitUntil { connector.connectCount == index + 1 && connector.channel?.isOpen == true &&
+                connector.channel?.sentFrames.count == 1 }
+            let channel = try XCTUnwrap(connector.channel)
+            let probe = try XCTUnwrap(channel.sentFrames.first)
+            XCTAssertEqual(probe.path, "/chat/v1/capabilities")
+            // Time spent waiting to retry must not count as connected time.
+            clock.now += index == expectedSeconds.count - 1 ? .seconds(30) : .seconds(1)
+            try channel.deliver(PeerFrame(type: .responseStart, id: probe.id, status: 401))
+            try await waitUntil { delays.count == index + 1 }
+            XCTAssertEqual(delays.last, seconds * 1_000_000_000)
+            XCTAssertFalse(channel.isOpen)
+            XCTAssertEqual(connector.closeCount, index + 1)
+            XCTAssertNotEqual(runtime.status(for: source.id), .revoked)
+        }
     }
 
     func testCapability401ReconnectsAndRequiresFreshAdvertisement() async throws {

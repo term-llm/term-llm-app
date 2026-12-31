@@ -111,9 +111,106 @@ final class ListenStoreTests: XCTestCase {
         let recovered = ListenStore(fileURL: file)
         XCTAssertTrue(recovered.items.isEmpty)
         XCTAssertNotNil(recovered.notice)
+        XCTAssertFalse(recovered.libraryAvailable)
+        recovered.add([draft("replacement")], placement: .end)
         await recovered.flushForTesting()
+        XCTAssertEqual(ListenStore(fileURL: file).items.first?.title, "replacement")
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
-        XCTAssertTrue(names.contains { $0.hasPrefix("library-unreadable-") })
+        let backup = try XCTUnwrap(names.first { $0.hasPrefix("library-unreadable-") })
+        XCTAssertEqual(try Data(contentsOf: directory.appending(path: backup)), Data("not json".utf8))
+    }
+
+    func testReadFailureKeepsLibraryAndPositionsReadOnlyEvenAfterAccessReturns() async throws {
+        let file = temporaryDirectory().appending(path: "library.json")
+        let positions = ListenStore.positionsURL(for: file)
+        // A directory at the library path forces a non-ENOENT read failure.
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let store = ListenStore(fileURL: file)
+        XCTAssertFalse(store.libraryAvailable)
+        XCTAssertNotNil(store.notice)
+        try FileManager.default.removeItem(at: file)
+        let original = Data(#"{"items":[]}"#.utf8)
+        try original.write(to: file)
+        let delta = Data("original positions".utf8)
+        try delta.write(to: positions)
+        store.dismissNotice()
+        let item = store.add([draft("temporary")], placement: .end)[0]
+        store.setPosition(23, for: item.id)
+        store.persist()
+        await store.flushForTesting()
+        XCTAssertEqual(store.item(item.id)?.position, 23)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(try Data(contentsOf: positions), delta)
+        XCTAssertTrue(ListenStore(fileURL: file).libraryAvailable)
+    }
+
+    func testBackupCollisionBlocksAlreadyQueuedAndFutureWrites() async throws {
+        let directory = temporaryDirectory()
+        let file = directory.appending(path: "library.json")
+        let backup = directory.appending(path: "library-unreadable-123.json")
+        let positions = ListenStore.positionsURL(for: file)
+        try Data("corrupt".utf8).write(to: file)
+        try Data("prior backup".utf8).write(to: backup)
+        try Data("original positions".utf8).write(to: positions)
+        let queue = DispatchQueue(label: "ListenStoreTests.backup")
+        queue.suspend()
+        let store = ListenStore(fileURL: file, now: { Date(timeIntervalSince1970: 123) }, persistenceQueue: queue)
+        XCTAssertFalse(store.libraryAvailable)
+        XCTAssertFalse(store.notice?.contains("was kept") == true)
+        let item = store.add([draft("temporary")], placement: .end)[0]
+        store.setPosition(12, for: item.id)
+        queue.resume()
+        await store.flushForTesting()
+        XCTAssertTrue(store.notice?.contains("won't be saved") == true)
+        store.persist()
+        store.setPosition(42, for: item.id)
+        await store.flushForTesting()
+        XCTAssertFalse(store.libraryAvailable)
+        XCTAssertEqual(try Data(contentsOf: file), Data("corrupt".utf8))
+        XCTAssertEqual(try Data(contentsOf: backup), Data("prior backup".utf8))
+        XCTAssertEqual(try Data(contentsOf: positions), Data("original positions".utf8))
+    }
+
+    func testIncompleteLibraryDoesNotAuthorizeCleanupOrReplacement() async throws {
+        let file = temporaryDirectory().appending(path: "library.json")
+        let original = Data(#"{"items":[{}]}"#.utf8)
+        try original.write(to: file)
+        let store = ListenStore(fileURL: file)
+        XCTAssertFalse(store.libraryAvailable)
+        store.persist()
+        await store.flushForTesting()
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testQueuedSnapshotsCoalesceWithoutCrossingDrainOrPosition() async throws {
+        let file = temporaryDirectory().appending(path: "library.json")
+        let queue = DispatchQueue(label: "ListenStoreTests.coalescing")
+        queue.suspend()
+        let store = ListenStore(fileURL: file, persistenceQueue: queue)
+        let item = store.add([draft("initial")], placement: .end)[0]
+        // Probe immediately after the first slot. All later edits in this burst
+        // must land in that slot; no redundant write may restore the probe file.
+        queue.async {
+            XCTAssertTrue((try? String(contentsOf: file, encoding: .utf8))?.contains("edit-100") == true)
+            do { try Data("probe".utf8).write(to: file) } catch { XCTFail("\(error)") }
+        }
+        for index in 1...100 { store.update(item.id) { $0.title = "edit-\(index)" } }
+        store.whenPersistenceCompletes {
+            XCTAssertEqual(try? Data(contentsOf: file), Data("probe".utf8))
+        }
+        store.update(item.id) { $0.title = "after-drain" }
+        store.setPosition(12, for: item.id)
+        queue.async {
+            XCTAssertTrue((try? String(contentsOf: file, encoding: .utf8))?.contains("after-drain") == true)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: ListenStore.positionsURL(for: file).path))
+        }
+        store.update(item.id) { $0.title = "after-position" }
+        store.setPosition(24, for: item.id)
+        queue.resume()
+        await store.flushForTesting()
+        let reopened = ListenStore(fileURL: file)
+        XCTAssertEqual(reopened.item(item.id)?.title, "after-position")
+        XCTAssertEqual(reopened.item(item.id)?.position, 24)
     }
 
     func testResumePositionRestartsNearlyFinishedItems() {
