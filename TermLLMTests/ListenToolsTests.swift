@@ -117,9 +117,9 @@ final class ListenToolsTests: XCTestCase {
                        "Add audio or video to the Listen queue on the iPhone (podcast episodes, audio term-llm generated, songs, "
                        + "sound effects, videos played for their sound). Each url must point at the media file itself (mp3, m4a, "
                        + "wav, mp4, …), not a web page: any http(s) URL, or a /media/… path on this term-llm server. Give a good "
-                       + "title and artist (show, voice, or author): they appear on the lock screen. position: now starts playing "
-                       + "it, next plays after the current item, end (default) adds to the bottom of Up Next. A URL already in the "
-                       + "library is moved instead of duplicated.")
+                       + "title and artist (show, voice, or author): they appear on the lock screen. To play now, set "
+                       + "top-level position=now (not inside items). Otherwise only queue: next after the current item, end "
+                       + "(default) at the bottom of Up Next. A URL already in the library is moved instead of duplicated.")
         XCTAssertEqual(phoneTools["media_list"]?.description,
                        "List the Listen library on the iPhone: Up Next in play order (default), history (played or archived), "
                        + "or all, with item ids, progress, and download state.")
@@ -213,6 +213,7 @@ final class ListenToolsTests: XCTestCase {
             "download": "never",
         ])
         XCTAssertEqual(result["added"].map { if case .array(let a) = $0 { return a.count } else { return 0 } }, 2)
+        XCTAssertEqual(result["playback_requested"], true)
         XCTAssertEqual(result["now_playing"]?["state"], "playing")
         XCTAssertEqual(result["now_playing"]?["item"]?["title"], "Daily briefing")
         XCTAssertEqual(result["now_playing"]?["next"]?["title"], "Episode 42")
@@ -227,9 +228,32 @@ final class ListenToolsTests: XCTestCase {
     func testAddAcceptsOneItemAtTheTopLevel() async throws {
         let listen = makeListen()
         let result = try await call(listen, "media_add", ["url": "https://x.example/clip.mp4", "download": "never"])
+        XCTAssertEqual(result["playback_requested"], false)
+        XCTAssertTrue(result["message"]?.stringValue?.contains("media_play") == true)
         XCTAssertEqual(result["now_playing"]?["state"], "idle", "end doesn't start playback")
         XCTAssertEqual(listen.store.upNext.first?.title, "clip")
         XCTAssertEqual(listen.store.upNext.first?.kind, .video)
+    }
+
+    func testQueueOnlyDoesNotClaimPlaybackWhenAnotherEpisodeIsPlaying() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        _ = try await call(listen, "media_add", ["url": "https://x.example/a.mp3", "position": "now"])
+        for position in ["next", "end"] {
+            let result = try await call(listen, "media_add", ["items": [["url": .string("https://x.example/\(position).mp3")]],
+                                                              "position": .string(position)])
+            XCTAssertEqual(result["playback_requested"], false)
+            XCTAssertTrue(result["message"]?.stringValue?.contains("playback was not requested") == true)
+            XCTAssertEqual(result["now_playing"]?["state"], "playing")
+        }
+        XCTAssertEqual(engine.loads.count, 1)
+    }
+
+    func testNestedPositionIsRejectedBeforeQueueMutation() async {
+        let listen = makeListen()
+        let message = await failure(listen, "media_add", ["items": [["url": "https://x.example/a.mp3", "position": "now"]]])
+        XCTAssertTrue(message?.contains("top level") == true)
+        XCTAssertTrue(listen.store.upNext.isEmpty)
     }
 
     func testAddRejectsBadURLs() async {

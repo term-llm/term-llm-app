@@ -32,9 +32,9 @@ final class ListenTools {
                  "Add audio or video to the Listen queue on the \(platform.name) (podcast episodes, audio term-llm generated, songs, "
                  + "sound effects, videos played for their sound). Each url must point at the media file itself (mp3, m4a, "
                  + "wav, mp4, …), not a web page: any http(s) URL, or a /media/… path on this term-llm server. Give a good "
-                 + "title and artist (show, voice, or author): they appear \(platform == .mac ? "in Now Playing" : "on the lock screen"). position: now starts playing "
-                 + "it, next plays after the current item, end (default) adds to the bottom of Up Next. A URL already in the "
-                 + "library is moved instead of duplicated.",
+                 + "title and artist (show, voice, or author): they appear \(platform == .mac ? "in Now Playing" : "on the lock screen"). To play now, set "
+                 + "top-level position=now (not inside items). Otherwise only queue: next after the current item, end "
+                 + "(default) at the bottom of Up Next. A URL already in the library is moved instead of duplicated.",
                  itemsSchema(),
                  { try await $0.add($1) }),
             tool("media_list",
@@ -78,9 +78,13 @@ final class ListenTools {
     // MARK: - Tools
 
     private func add(_ args: Arguments) async throws -> JSONValue {
-        let entries = try args.objects("items") ?? [args]
+        let items = try args.objects("items")
+        let entries = items ?? [args]
         let server = source ?? listen.server()
         let drafts = try entries.enumerated().map { index, entry in
+            if items != nil, try entry.optionalString("position") != nil {
+                throw DeviceToolError(message: "items[\(index)].position is invalid. Set position at the top level, outside items; use now to play the first item immediately.")
+            }
             let label = entries.count > 1 ? "items[\(index)]." : ""
             guard let raw = try entry.optionalString("url") else {
                 throw DeviceToolError(message: "\(label)url is required: a direct http(s) audio/video URL or a /media/… path.")
@@ -120,6 +124,10 @@ final class ListenTools {
             result["added"] = .array(added.map(Self.item))
         } catch {
             throw DeviceToolError(message: "Added, but playback failed: \(error.localizedDescription)")
+        }
+        result["playback_requested"] = .bool(placement == .now)
+        if placement != .now {
+            result["message"] = "Queued only; playback was not requested. To play now, call media_play with item set to the added item's id."
         }
         result["up_next_count"] = .int(store.upNext.count)
         result["now_playing"] = nowPlaying()
@@ -350,7 +358,7 @@ final class ListenTools {
             "items": ["type": "object", "properties": .object(item.mapValues(\.json)),
                       "required": ["url"], "additionalProperties": false],
         ]
-        properties["position"] = Parameter.enumeration(Self.placements, "now plays it; next after the current item; end (default).").json
+        properties["position"] = Parameter.enumeration(Self.placements, "Top-level: now starts the first item immediately. next and end (default) only queue.").json
         properties["download"] = Parameter.enumeration(Self.downloads, "auto (default): download this server's media, stream others; now; never.").json
         return ["type": "object", "properties": .object(properties), "required": [], "additionalProperties": false]
     }

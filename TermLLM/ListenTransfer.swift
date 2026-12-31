@@ -253,7 +253,7 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     private var playbackOffset: Int64 = 0
     /// Leave an unfinished file for a later resume.
     private var keepsPartial = true
-    /// The server answers byte ranges (it sent a 200 to one: it doesn't).
+    /// The server has not ignored or rejected our byte ranges.
     private var rangesWork = true
     /// A server omitting the total length requires EOF discovery before we
     /// can provide AVFoundation's content information. Don't invent EOF at
@@ -640,14 +640,17 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         if let limit { boundedEnd = min(boundedEnd ?? .max, limit, length ?? .max) }
         let end = boundedEnd
         request = InFlight(generation: generation, start: start, offset: start, end: end)
+        let useRange = rangesWork
         let resuming = !held.isEmpty
         let validator = validator
         let remote = remote
         let makeRequest = makeRequest
         Task {
             var http = await makeRequest(remote)
-            http.setValue("bytes=\(start)-\(end.map { String($0 - 1) } ?? "")", forHTTPHeaderField: "Range")
-            if resuming, let validator { http.setValue(validator, forHTTPHeaderField: "If-Range") }
+            if useRange {
+                http.setValue("bytes=\(start)-\(end.map { String($0 - 1) } ?? "")", forHTTPHeaderField: "Range")
+                if resuming, let validator { http.setValue(validator, forHTTPHeaderField: "If-Range") }
+            }
             let request = http
             self.queue.async { self.launch(request, generation) }
         }
@@ -682,6 +685,12 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
 
     private func answered(_ response: HTTPURLResponse) {
         guard var request else { return }
+        // Some podcast hosts reject a bounded request instead of clipping it
+        // to EOF. Retry once as a normal GET, even for an HTML error body.
+        if response.statusCode == 416, rangesWork {
+            rangesWork = false
+            return startOver()
+        }
         let type = response.mimeType?.lowercased() ?? ""
         if type.hasPrefix("text/html") || type.hasPrefix("application/json") {
             return fail(ListenError.downloadFailed("\(remote.absoluteString) is a web page, not an audio or video file"),
@@ -716,8 +725,6 @@ final class ListenTransfer: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
             if saving, playbackOnly { rangesWork = false }
             request.offset = 0
             request.end = nil
-        case 416:
-            return startOver()
         default:
             return fail(ListenError.downloadFailed("the server answered \(response.statusCode)"), discard: false)
         }

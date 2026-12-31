@@ -90,6 +90,7 @@ final class FakeMediaServer: ListenFetching, @unchecked Sendable {
         var etag: String? = "\"v1\""
         /// False: ignores Range and always sends the whole file.
         var ranges = true
+        var rejectRanges = false
         var status = 200
     }
 
@@ -150,7 +151,7 @@ final class FakeMediaServer: ListenFetching, @unchecked Sendable {
         if let etag = file.etag { headers["ETag"] = etag }
         if file.ranges, let range = request.value(forHTTPHeaderField: "Range"), let asked = Self.parse(range),
            request.value(forHTTPHeaderField: "If-Range").map({ $0 == file.etag }) ?? true {
-            guard asked.start < total else {
+            guard !file.rejectRanges, asked.start < total else {
                 let response = HTTPURLResponse(url: url, statusCode: 416, httpVersion: "HTTP/1.1",
                                                headerFields: ["Content-Range": "bytes */\(total)"])!
                 queue.async {

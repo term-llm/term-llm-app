@@ -299,6 +299,17 @@ final class ListenTransferTests: XCTestCase {
         XCTAssertEqual(try contents(outcome.saved), changed, "If-Range brought the whole new file")
     }
 
+    func testRangeRejectionOnPlainGETFailsWithoutLooping() async throws {
+        let server = FakeMediaServer()
+        server.serve(url, .init(body: Data(), status: 416))
+        let (transfer, outcome) = transfer(server, playbackOnly: true)
+        transfer.start()
+        await eventually { outcome.result != nil }
+        XCTAssertNotNil(outcome.error)
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertNil(server.requests.last?.value(forHTTPHeaderField: "Range"))
+    }
+
     func testServerWithoutRangesStillWorks() async throws {
         let body = mediaBody(3 << 20)
         let server = FakeMediaServer()
@@ -654,6 +665,29 @@ final class ListenEngineTransferTests: XCTestCase {
             for _ in 0..<seconds { try file.write(from: buffer) }
         }
         return try Data(contentsOf: url)
+    }
+
+    func testPlayNowStartsPodcastWhenHostRejectsRanges() async throws {
+        let url = URL(string: "https://media.example/show/episode.mp3")!
+        let server = FakeMediaServer()
+        let body = Self.silentMP3(seconds: 30)
+        server.serve(url, .init(body: body, rejectRanges: true))
+        let engine = quietEngine()
+        let listen = Listen(store: ListenStore(fileURL: directory.appending(path: "library.json")),
+                            engine: engine, cookies: FakeCookieJar(), server: { nil },
+                            downloadDirectory: directory, fetching: server, defaults: isolatedDefaults())
+        defer { listen.player.stop() }
+        let add = try XCTUnwrap(listen.tools.first { $0.name == "media_add" })
+        let result = try await add.call(["url": .string(url.absoluteString), "kind": "episode", "position": "now"])
+        XCTAssertFalse(result.isError)
+        XCTAssertEqual(listen.store.upNext.count, 1)
+        XCTAssertEqual(listen.player.status, .playing)
+        await eventually(10) { engine.currentTime > 0.5 }
+        XCTAssertGreaterThan(engine.currentTime, 0.5)
+        XCTAssertEqual(server.requests.count, 2)
+        XCTAssertNotNil(server.requests.first?.value(forHTTPHeaderField: "Range"))
+        XCTAssertNil(server.requests.last?.value(forHTTPHeaderField: "Range"))
+        XCTAssertEqual(server.bytesSent, body.count)
     }
 
     func testPlaysMP3WhileDownloadingAndSeeksAheadFetchingEachByteOnce() async throws {
