@@ -160,6 +160,36 @@ final class TailnetDiscoveryTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(tailnet.localizedCaseInsensitiveContains("offline"))
     }
 
+    func testOnlyADeniedNetworkPathReportsALocalNetworkBlock() {
+        let denied = NSObject()
+        let check: (Any) -> Bool = { ($0 as AnyObject) === denied }
+        let pathKey = "_NSURLErrorNWPathKey"
+        let code = URLError.notConnectedToInternet.rawValue
+        // CFNetwork attaches the failed path to the underlying error.
+        let underlying = NSError(domain: "kCFErrorDomainCFNetwork", code: code, userInfo: [pathKey: denied])
+        let blocked = NSError(domain: NSURLErrorDomain, code: code, userInfo: [NSUnderlyingErrorKey: underlying])
+        XCTAssertTrue(ServerAddress.isLocalNetworkBlocked(blocked, pathIsDenied: check))
+        XCTAssertTrue(ServerAddress.isLocalNetworkBlocked(URLError(.notConnectedToInternet, userInfo: [NSUnderlyingErrorKey: underlying]),
+                                                          pathIsDenied: check))
+        XCTAssertTrue(ServerAddress.isLocalNetworkBlocked(NSError(domain: NSURLErrorDomain, code: code, userInfo: [pathKey: denied]),
+                                                          pathIsDenied: check))
+
+        // -1009 without a denied path, and other failures, stay ambiguous.
+        XCTAssertFalse(ServerAddress.isLocalNetworkBlocked(URLError(.notConnectedToInternet), pathIsDenied: check))
+        XCTAssertFalse(ServerAddress.isLocalNetworkBlocked(NSError(domain: NSURLErrorDomain, code: code, userInfo: [pathKey: NSObject()]),
+                                                           pathIsDenied: check))
+        XCTAssertFalse(ServerAddress.isLocalNetworkBlocked(
+            NSError(domain: NSURLErrorDomain, code: URLError.timedOut.rawValue, userInfo: [NSUnderlyingErrorKey: underlying]),
+            pathIsDenied: check))
+        XCTAssertFalse(ServerAddress.isLocalNetworkBlocked(NSError(domain: "Other", code: code, userInfo: [pathKey: denied]),
+                                                           pathIsDenied: check))
+        XCTAssertFalse(ServerAddress.isLocalNetworkBlocked(blocked), "Only a real network path can report a denial")
+
+        let message = HubServerRole.DiscoveryFailure.localNetworkBlocked.localizedDescription
+        XCTAssertEqual(message, ServerAddress.localNetworkBlockedMessage)
+        XCTAssertTrue(message.contains("Privacy & Security → Local Network"))
+    }
+
     func testOrdinaryDNSFailureDoesNotSuggestAnUnrelatedVPN() {
         let error = HubServerRole.DiscoveryFailure.network(code: URLError.cannotFindHost.rawValue, tailnet: false)
         XCTAssertFalse(error.localizedDescription.contains("Tailscale"))

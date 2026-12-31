@@ -212,6 +212,9 @@ final class HubSourceWorkspace: ObservableObject, Identifiable {
             !store.unauthorized && authenticationError == nil && store.hasUnreachablePanelFailure
     }
 
+    /// The system, not the server, refused this connection.
+    var localNetworkBlocked: Bool { offersLocalNetworkSettings && store.hasLocalNetworkBlockedPanelFailure }
+
     func start() {
         guard active else { return }
         store.start()

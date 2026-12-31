@@ -108,11 +108,14 @@ enum HubServerRole: Equatable {
 
     enum DiscoveryFailure: LocalizedError, Equatable {
         case network(code: Int, tailnet: Bool)
+        case localNetworkBlocked
         case http(Int)
         case unrecognized
 
         var errorDescription: String? {
             switch self {
+            case .localNetworkBlocked:
+                return ServerAddress.localNetworkBlockedMessage
             case .network(let code, let tailnet):
                 let hint = tailnet
                     ? " Check that Tailscale is connected on both devices, the server is online, and your tailnet access rules allow this connection."
@@ -186,6 +189,7 @@ enum HubServerRole: Equatable {
         } catch {
             try Task.checkCancellation()
             if let failure = error as? DiscoveryFailure { throw failure }
+            if ServerAddress.isLocalNetworkBlocked(error) { throw DiscoveryFailure.localNetworkBlocked }
             let error = error as NSError
             if error.domain == NSURLErrorDomain {
                 let host = server.host?.lowercased() ?? ""

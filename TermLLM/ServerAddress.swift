@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 enum ServerAddress {
     static let demo = "https://demo.term-llm.com/"
@@ -18,6 +19,35 @@ enum ServerAddress {
         }
         return message + " Check the server address and your network connection."
         #endif
+    }
+
+    static var localNetworkBlockedMessage: String {
+        #if os(iOS)
+        return "iOS is blocking term-llm from your local network. Allow term-llm under Settings → Privacy & Security → Local Network."
+        #else
+        return "macOS is blocking term-llm from your local network. Allow term-llm under System Settings → Privacy & Security → Local Network."
+        #endif
+    }
+
+    /// URLSession reports a Local Network privacy block as -1009, like an outage.
+    /// Only the failed path's unsatisfied reason tells them apart; CFNetwork
+    /// attaches that path to the underlying error.
+    static func isLocalNetworkBlocked(_ error: Error,
+                                      pathIsDenied: (Any) -> Bool = ServerAddress.pathDeniesLocalNetwork) -> Bool {
+        let error = error as NSError
+        guard error.domain == NSURLErrorDomain, error.code == URLError.notConnectedToInternet.rawValue else { return false }
+        var next: NSError? = error
+        for _ in 0..<4 {
+            guard let current = next else { return false }
+            if let path = current.userInfo["_NSURLErrorNWPathKey"], pathIsDenied(path) { return true }
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    static func pathDeniesLocalNetwork(_ value: Any) -> Bool {
+        guard let path = value as? nw_path_t else { return false }
+        return nw_path_get_unsatisfied_reason(path) == nw_path_unsatisfied_reason_local_network_denied
     }
 
     static func parse(_ input: String) -> URL? {

@@ -41,23 +41,26 @@ private local address even when it looks like a public domain. Multiple
 differently signed copies can be treated as distinct apps, even with the same
 name. Use one stable signed copy: for example, the release in **Applications**,
 rather than alternating between it and a differently signed Xcode debug build.
-Check the permission for the copy you actually run. On macOS 27.2 and later,
-connection details can copy the running app’s folder path. In the **Local
-Network** app list, click **+**, press **Command–Shift–G**, paste the path,
-and select **term-llm.app** in that folder. If you can identify the correct
-entry but its enabled setting still doesn't work, Apple recommends removing
-that entry to reset its Local Network permission. Open the same signed app
-again and retry the connection.
+
+If macOS keeps blocking the app while a **term-llm** entry looks enabled, the
+entry probably belongs to a different identity. For example, an unsigned build
+(ad hoc identifier `term-llm`) approved at the default DerivedData path stays
+attached to that path. macOS then matches later signed builds there to that
+approved entry and doesn't ask again, yet still blocks them. On macOS 27.2 and
+later, select each **term-llm** entry in the Local Network list, click **−**,
+then retry from the app; macOS asks again. Adding the app with **+** doesn't fix
+this; it adds another entry. Earlier macOS versions can't reset the permission.
 See [Apple's Local Network privacy guide](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
 
-The app reports “Couldn’t reach this server” when `URLSession` returns
-`NSURLErrorDomain -1009`. That error does not establish that the internet is
-offline or that Local Network access was denied; the Settings shortcut is a
-troubleshooting option, not a diagnosis. The permission suggestion is conditional
-on the server being on your local network. Linked devices, the managed **This
-Mac** service and authentication errors do not offer this shortcut. If access is
-already allowed and relaunching does not help, check network connectivity, DNS
-and server availability.
+URLSession reports both an outage and a Local Network block as
+`NSURLErrorDomain -1009`. When the failed network path says Local Network access
+was denied, the app says macOS is blocking it. On macOS 27.2 and later, the
+banner and connection details also give the reset steps. Otherwise it reports
+“Couldn’t reach this server”, and the Settings shortcut is a troubleshooting
+option, not a diagnosis. Linked devices, the managed **This Mac** service and
+authentication errors do not offer this shortcut. If access is already allowed
+and relaunching does not help, check network connectivity, DNS and server
+availability.
 
 ## Authentication
 

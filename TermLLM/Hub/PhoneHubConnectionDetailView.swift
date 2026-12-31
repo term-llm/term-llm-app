@@ -16,9 +16,6 @@ struct PhoneHubConnectionDetailView: View {
     @State private var showingDirectAuth = false
     @State private var confirmingRemove = false
     @State private var navigationError: String?
-    #if os(macOS)
-    @State private var copiedAppFolder = false
-    #endif
 
     private var isLinked: Bool { source.connection.isLinkedDevices }
     private var style: PhoneHubConnectionStyle { PhoneHubConnectionStyle(source.connection) }
@@ -163,24 +160,19 @@ struct PhoneHubConnectionDetailView: View {
 
     private var localNetworkRecovery: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if #available(macOS 27.2, *) {
-                Text("Already enabled? If there are several term-llm entries, click + in Local Network. Press ⌘⇧G, paste this app’s folder path, then select term-llm.app.")
+            // A stale entry (for example from a differently signed build at the
+            // same path) can look enabled and stop macOS asking. Adding another
+            // entry can't fix that; removing them resets the permission.
+            if #available(macOS 27.2, *), source.localNetworkBlocked {
+                Text("Already allowed? In Local Network, select each term-llm entry and click −, then click Retry. macOS asks again.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("phoneHub.localNetworkReset")
             }
-            HStack(spacing: 8) {
-                MacLocalNetworkSettingsButton()
-                if #available(macOS 27.2, *) {
-                    Button(copiedAppFolder ? "Folder Path Copied" : "Copy App Folder Path") {
-                        NativeApp.copy(Bundle.main.bundleURL.deletingLastPathComponent().path)
-                        copiedAppFolder = true
-                    }
-                    .accessibilityIdentifier("phoneHub.copyRunningAppFolder")
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
+            MacLocalNetworkSettingsButton()
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
         }
     }
 

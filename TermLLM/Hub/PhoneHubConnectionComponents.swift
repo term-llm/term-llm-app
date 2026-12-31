@@ -170,10 +170,12 @@ struct PhoneHubConnectionIssuesBanner: View {
     private func row(_ source: HubSourceWorkspace, _ issue: PhoneHubConnectionIssue) -> some View {
         #if os(macOS)
         let offersSettings = MacLocalNetworkSettingsButton.isAvailable(for: source)
-        let message = offersSettings
-            ? "Couldn’t reach this server. For a local server, check Privacy & Security → Local Network."
-            : issue.message
+        let blocked = offersSettings && source.localNetworkBlocked
+        let message = !offersSettings ? issue.message
+            : blocked ? MacLocalNetworkSettingsButton.blockedMessage
+            : "Couldn’t reach this server. For a local server, check Privacy & Security → Local Network."
         #else
+        let blocked = false
         let message = issue.message
         #endif
         return HStack(spacing: 12) {
@@ -186,7 +188,7 @@ struct PhoneHubConnectionIssuesBanner: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                        Text(message).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        Text(message).font(.footnote).foregroundStyle(.secondary).lineLimit(blocked ? 3 : 2)
                     }
                     Spacer(minLength: 0)
                 }
@@ -235,6 +237,16 @@ struct PhoneHubConnectionIssuesBanner: View {
 struct MacLocalNetworkSettingsButton: View {
     static func isAvailable(for source: HubSourceWorkspace) -> Bool {
         source.offersLocalNetworkSettings && NativeApp.localNetworkPrivacySettingsURL != nil
+    }
+
+    /// A stale entry can look enabled and stop macOS asking again; removing
+    /// the app's entries (macOS 27.2+) resets the permission.
+    static var blockedMessage: String {
+        let message = "macOS blocked local network access. Allow term-llm in Privacy & Security → Local Network."
+        if #available(macOS 27.2, *) {
+            return message + " Already allowed? Remove its entries there with −, then retry."
+        }
+        return message
     }
 
     var body: some View {

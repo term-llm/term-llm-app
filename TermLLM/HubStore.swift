@@ -60,7 +60,12 @@ final class HubStore: ObservableObject {
     var attentionError: String? { attentionFailure?.message }
 
     /// The displayed panel failure, in the same priority order as the connection summary.
-    var hasUnreachablePanelFailure: Bool { (nodeFailure ?? attentionFailure) == .unreachable }
+    var hasUnreachablePanelFailure: Bool {
+        let failure = nodeFailure ?? attentionFailure
+        return failure == .unreachable || failure == .localNetworkBlocked
+    }
+    /// The displayed failure is a confirmed Local Network privacy block.
+    var hasLocalNetworkBlockedPanelFailure: Bool { (nodeFailure ?? attentionFailure) == .localNetworkBlocked }
     @Published private(set) var lastAttentionRefresh: Date?
     @Published private(set) var attentionLimit = HubStore.defaultAttentionLimit
 
@@ -983,6 +988,7 @@ enum HubStoreError: LocalizedError, Equatable {
 
 private enum PanelFailure: Equatable {
     case unreachable
+    case localNetworkBlocked
     case other(String)
 
     init(_ error: Error, prefix: String = "") {
@@ -991,9 +997,9 @@ private enum PanelFailure: Equatable {
             return
         }
         let networkError = error as NSError
-        // This does not prove an internet outage or a Local Network permission denial.
         if networkError.domain == NSURLErrorDomain, networkError.code == URLError.notConnectedToInternet.rawValue {
-            self = .unreachable
+            // -1009 alone proves neither an outage nor a permission block; the failed path can.
+            self = ServerAddress.isLocalNetworkBlocked(error) ? .localNetworkBlocked : .unreachable
         } else {
             self = .other(prefix + error.localizedDescription)
         }
@@ -1002,6 +1008,7 @@ private enum PanelFailure: Equatable {
     var message: String {
         switch self {
         case .unreachable: ServerAddress.unreachableMessage
+        case .localNetworkBlocked: ServerAddress.localNetworkBlockedMessage
         case .other(let message): message
         }
     }
