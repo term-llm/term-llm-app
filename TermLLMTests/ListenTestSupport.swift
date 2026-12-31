@@ -25,6 +25,8 @@ final class FakeListenEngine: ListenEngine {
         duration = durations[source.url]
     }
 
+    var alongsideLive = false
+
     func play(rate: Float) async throws {
         playing = true
         rates.append(rate)

@@ -852,6 +852,24 @@ final class ListenAudioSessionTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testLivePlaybackLeavesWebKitAudioAloneEvenAfterOrdinaryPlayback() async throws {
+        let session = FakeListenAudioSession()
+        let engine = AVListenEngine(audioSession: session)
+        try await engine.play(rate: 1)
+        engine.pause()
+        engine.alongsideLive = true
+        engine.stop() // For example, a failed first load while Live owns the mic.
+        try await engine.play(rate: 1)
+        engine.pause()
+        try await engine.play(rate: 1)
+        engine.stop()
+        engine.alongsideLive = false
+        // A normal activation also drains the serial session queue.
+        try await engine.play(rate: 1)
+        XCTAssertEqual(session.categoryOptions, [[], []])
+        XCTAssertEqual(session.activeCalls, [true, true])
+    }
+
     func testNormalPlaybackDoesNotMix() async throws {
         let session = FakeListenAudioSession()
         let engine = AVListenEngine(audioSession: session)

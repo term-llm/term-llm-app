@@ -97,7 +97,19 @@ mini player on iPhone keeps Play/Pause and **×** beside the episode title. Tap
 the title or artwork for the full title, skips, seeking, speed and sleep timer.
 Tap **×** to hide the bar without stopping playback. Starting Music pauses the
 audio queue and vice versa.
-Starting either player also ends a live voice call.
+Starting either player normally ends a live voice call.
+
+**Experiment (iPhone/iPad):** Put on headphones, start Live and turn on
+**Podcasts → Pause when I speak** before starting playback. This applies to
+one call only. Ask Live to play an episode, then just start talking. The app
+listens for speech locally on the existing Live mic and pauses the episode
+without waiting for a transcript. To continue from there, say “resume the
+podcast” to Live. Resuming by voice requires device tools.
+
+Your microphone stays on. Nearby voices can trigger a pause, and on speaker
+Live could mistake the episode for instructions. Turning off the switch,
+losing capture or losing speech detection pauses playback and clears the
+opt-in. Starting Apple Music still ends Live.
 
 Use **Download for offline** to save an episode. Interrupted downloads can
 resume after relaunch. Playback-only caching stays bounded ahead of playback;

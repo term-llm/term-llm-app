@@ -314,6 +314,24 @@ final class ListenViewRenderingTests: XCTestCase {
         try await verifyShelfDismissal(.podcasts)
     }
 
+    func testLivePodcastControls() async throws {
+        let listen = makeListen()
+        let player = listen.player
+        _ = player.addCapture { true }
+        let enabled = await player.enableLivePlayback()
+        XCTAssertTrue(enabled)
+        let episode = ListenDraft(url: URL(string: "https://pod.example/walk.mp3")!,
+                                  title: "The Walking Test", artist: "Field Notes", kind: .episode, duration: 365)
+        _ = try await listen.add([episode], placement: .now, download: .never)
+        let panel = VStack(spacing: 0) {
+            NavigationStack { ListenView(listen: listen, embedded: true) }
+            MiniPlayerBar(listen: listen) {}
+        }
+        try await render(panel, named: "live-podcast-hands-free")
+        player.pause()
+        try await render(panel, named: "live-podcast-resume")
+    }
+
     func testMiniPlayerUnderPage() async throws {
         let listen = try await sampleListen()
         try await render(VStack(spacing: 0) {

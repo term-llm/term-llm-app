@@ -137,15 +137,19 @@ final class Listen {
     }
 
     /// One Listen and Apple Music at a time: each pauses the other. Either
-    /// starting also ends a live voice call (see `LiveHangUp`).
+    /// starting also ends Live unless the listener opted into sharing this call.
     static func connectToMusic(_ music: MusicPlayer, listen: Listen,
                                notificationCenter: NotificationCenter = .default) {
         music.willStartPlayback = { [weak listen] in
             listen?.player.pause()
+            #if os(iOS)
+            listen?.player.disableLivePlayback()
+            #endif
             notificationCenter.post(name: .appWillStartPlayback, object: nil)
         }
-        listen.player.willStartPlayback = { [weak music] in
+        listen.player.willStartPlayback = { [weak music, weak listen] in
             if music?.isPlaying == true { music?.pause() }
+            if listen?.player.keepsLiveConnected == true { return }
             notificationCenter.post(name: .appWillStartPlayback, object: nil)
         }
     }
