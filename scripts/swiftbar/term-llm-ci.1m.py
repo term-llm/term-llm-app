@@ -13,9 +13,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
+from urllib.parse import urlencode
 
-DEFAULT_REPO = "SamSaffron/term-llm-app"
+DEFAULT_REPO = "term-llm/term-llm-app"
 
 
 def configured_repository():
@@ -65,19 +67,30 @@ def github(endpoint):
         return None
 
 
+def service_target():
+    plist = Path((RUNNER_DIR / ".service").read_text().strip())
+    with plist.open("rb") as source:
+        label = plistlib.load(source)["Label"]
+    if not isinstance(label, str) or not re.fullmatch(r"actions\.runner\.[A-Za-z0-9_.-]+", label):
+        raise ValueError("Invalid runner LaunchAgent label")
+    return "gui/{}/{}".format(os.getuid(), label)
+
+
+def service_state(target):
+    result = command(["/bin/launchctl", "print", target])
+    if result.returncode != 0:
+        return "Stopped"
+    # Match the service itself, not an indented state of a nested resource.
+    return "Running" if "\tstate = running" in result.stdout.splitlines() else "Loaded, not running"
+
+
 def local_service():
     if not (RUNNER_DIR / ".runner").is_file():
         return "Not registered"
     try:
-        plist = Path((RUNNER_DIR / ".service").read_text().strip())
-        with plist.open("rb") as source:
-            label = plistlib.load(source)["Label"]
-        result = command(["/bin/launchctl", "print", "gui/{}/{}".format(os.getuid(), label)])
-        if result.returncode == 0:
-            return "Running" if "state = running" in result.stdout else "Loaded, not running"
-        return "Stopped"
+        return service_state(service_target())
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, plistlib.InvalidFileException):
-        return "Service not installed"
+        return "Service status unavailable"
 
 
 def action(label, argument):
@@ -91,19 +104,22 @@ def open_folder(label, path):
 
 def render(runner, runs, service):
     if REPO is None:
-        title = "CI ⚠️"
+        title = "exclamationmark.triangle"
         status = "Invalid TERM_LLM_CI_REPO — expected owner/repository"
         runs = None
     elif runner is None:
-        title = "CI ⚠️"
+        title = "exclamationmark.triangle"
         status = "GitHub status unavailable — check network / gh authentication"
     elif runner.get("status") != "online":
-        title, status = "CI 🔴", "Runner offline — jobs wait; no hosted fallback"
+        if service == "Running":
+            title, status = "clock", "Local runner is running — GitHub still reports it offline"
+        else:
+            title, status = "xmark.circle", "Runner offline — jobs wait; no hosted fallback"
     elif runner.get("busy"):
-        title, status = "CI 🟠", "Runner online · busy"
+        title, status = "arrow.triangle.2.circlepath", "Runner online · busy"
     else:
-        title, status = "CI 🟢", "Runner online · idle"
-    lines = [title, "---", "term-llm · MacBook CI", status,
+        title, status = "checkmark.circle", "Runner online · idle"
+    lines = [f" | sfimage={title} sfsize=14 tooltip={shlex.quote(status)}", "---", "term-llm · MacBook CI", status,
              "Local service: " + clean(service), "---", "Recent repository runs"]
     if runs is None:
         lines.append("Run history unavailable")
@@ -135,24 +151,64 @@ def render(runner, runs, service):
     return "\n".join(lines)
 
 
+def notify(message):
+    # Notification permissions must not prevent service control.
+    plugin = Path(os.environ.get("SWIFTBAR_PLUGIN_PATH") or __file__).name
+    query = urlencode({"plugin": plugin, "title": "term-llm CI", "body": message, "silent": "true"})
+    try:
+        command(["/usr/bin/open", "-g", "swiftbar://notify?" + query], timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def wait_for_service(target, wanted):
+    deadline = time.monotonic() + 4
+    while service_state(target) != wanted:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
 def control(argument):
     # No registration, installation, CI dispatch, or arbitrary command actions.
     if argument not in ("--start", "--stop"):
         return 2
-    if argument == "--stop":
+    starting = argument == "--start"
+    verb = "start" if starting else "stop"
+    if not starting:
         prompt = command(["/usr/bin/osascript", "-e",
                           'display dialog "Stop the local CI runner? This may interrupt a running job. '
                           'New jobs will wait until it is started again." with title "term-llm CI" '
                           'buttons {"Cancel", "Stop runner"} default button "Cancel" cancel button "Cancel"'], timeout=120)
         if prompt.returncode != 0:
             return 0
-    result = command(["/bin/bash", "./svc.sh", argument[2:]], cwd=str(RUNNER_DIR))
-    if result.returncode:
-        # Avoid exposing raw command output or tokens in a notification.
-        command(["/usr/bin/osascript", "-e",
-                 'display alert "Runner service action failed" message '
-                 '"Check the runner folder and service status in Terminal."'])
-    return result.returncode
+    notify("Starting local runner…" if starting else "Stopping local runner…")
+    try:
+        target = service_target()
+        before = service_state(target)
+        wanted = "Running" if starting else "Stopped"
+        if before == wanted:
+            notify("The local runner is already " + wanted.lower() + ".")
+            return 0
+        # svc.sh start just loads the LaunchAgent. An expired GitHub session
+        # can leave it loaded with no process, so start that job in place.
+        if starting and before == "Loaded, not running":
+            result = command(["/bin/launchctl", "kickstart", target])
+        else:
+            result = command(["/bin/bash", "./svc.sh", verb], cwd=str(RUNNER_DIR))
+        if result.returncode == 0 and wait_for_service(target, wanted):
+            notify("Local runner started. GitHub may take a moment to show it online."
+                   if starting else "Local runner stopped. Queued jobs will wait.")
+            return 0
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, plistlib.InvalidFileException):
+        pass
+    # Keep failure visible even when notification banners are disabled. Do
+    # not include raw subprocess output or credentials in a UI message.
+    command(["/usr/bin/osascript", "-e",
+             f'display alert "Could not {verb} the CI runner" message '
+             '"Open the runner diagnostic logs from the CI menu for details."'], timeout=120)
+    return 1
 
 
 def main():

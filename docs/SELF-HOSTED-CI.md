@@ -65,14 +65,15 @@ Native checks use unsigned simulator builds and unique temporary build/result di
 
 SwiftBar is installed in `~/Applications/SwiftBar.app`. The `term-llm-ci.1m.py` plugin shows:
 
-- **CI 🟢**: GitHub reports the runner online and idle.
-- **CI 🟠**: online and busy running a job.
-- **CI 🔴**: offline or missing from the repository runner list.
-- **CI ⚠️**: GitHub status unavailable (network/authentication problem), not a claim that the runner stopped.
+- **Checkmark**: GitHub reports the runner online and idle.
+- **Circular arrows**: online and busy running a job.
+- **Clock**: the local service is running, but GitHub still reports it offline.
+- **Circled ×**: offline or missing from the repository runner list.
+- **Warning triangle**: GitHub status unavailable (network/authentication problem), not a claim that the runner stopped.
 
 The plugin defaults to the current app repository. After an ownership transfer, set `TERM_LLM_CI_REPO=owner/repository` in its environment; invalid overrides fail closed without making API calls. All repository links and requests use the same override.
 
-The menu includes local LaunchAgent status, five recent repository runs with links, runner diagnostics, and start/stop service controls. Stop requires confirmation because it may interrupt work. Recent runs are repository-wide history and can include old hosted runs; they are not all necessarily jobs executed by this Mac. Polling is read-only, once per minute, using your existing `gh` login; it never dispatches workflows or registers runners. No tokens are saved in the plugin.
+The menu includes local LaunchAgent status, five recent repository runs with links, runner diagnostics, and start/stop service controls. **Start runner service** also recovers a loaded LaunchAgent whose process exited (for example, after a GitHub runner session expires during sleep). Actions post progress and results through SwiftBar when its macOS notifications are enabled. A start acknowledgement means the local process is running; the menu reports GitHub connectivity separately. Stop requires confirmation because it may interrupt work. Recent runs are repository-wide history and can include old hosted runs; they are not all necessarily jobs executed by this Mac. Polling is read-only, once per minute, using your existing `gh` login; it never dispatches workflows or registers runners. No tokens are saved in the plugin.
 
 Enable **Launch at Login** in SwiftBar settings to bring the menu back after login. This is separate from the runner's own LaunchAgent: quitting SwiftBar does not stop CI.
 
