@@ -245,11 +245,10 @@ final class LivePodcastMic {
               meter = new AudioWorkletNode(ctx, 'podcast-speech');
               meter.port.onmessage = event => finish(event.data === true);
               meter.onprocessorerror = ended;
-              // Pull the graph even when the page is hidden. Never play the mic.
-              const sink = ctx.createGain();
-              sink.gain.value = 0;
+              // Never connect to ctx.destination, even silently: iOS interrupts
+              // a context with an output when the app leaves the foreground. The
+              // worklet runs without one, and keeps listening in the background.
               source.connect(filter); filter.connect(meter);
-              meter.connect(sink); sink.connect(ctx.destination);
             };
             start().catch(ended);
           });

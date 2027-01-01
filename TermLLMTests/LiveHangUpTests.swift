@@ -250,7 +250,8 @@ final class LiveHangUpTests: XCTestCase {
         if (stream !== window.input) throw Error('wrong stream');
         return {connect() {}, disconnect() {}};
       }
-      createGain() { return {gain: {}, connect() {}}; }
+      // On a device, using the output stops the meter in the background.
+      get destination() { throw Error('the meter must not use the audio output'); }
       createBiquadFilter() { return {frequency: {}, connect() {}}; }
     };
     window.AudioWorkletNode = class {
