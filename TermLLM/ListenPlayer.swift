@@ -10,6 +10,17 @@ final class ListenPlayer {
     enum Status: Equatable {
         case idle, loading, playing, paused
         case failed(String)
+
+        /// For logs: no error text, which can contain URLs.
+        fileprivate var label: String {
+            switch self {
+            case .idle: "idle"
+            case .loading: "loading"
+            case .playing: "playing"
+            case .paused: "paused"
+            case .failed: "failed"
+            }
+        }
     }
 
     static let rates: [Float] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
@@ -19,6 +30,7 @@ final class ListenPlayer {
 
     private(set) var status: Status = .idle {
         didSet {
+            if status != oldValue { listenLog.notice("Listen \(oldValue.label, privacy: .public) -> \(self.status.label, privacy: .public)") }
             #if os(iOS)
             if keepsLiveConnected { updateSpeechMonitor() }
             #endif
@@ -63,6 +75,24 @@ final class ListenPlayer {
     @ObservationIgnored private var seekGeneration = 0
     @ObservationIgnored private var ticksSinceSave = 0
     @ObservationIgnored private var pausedByInterruption = false
+    #if os(iOS)
+    /// Live's microphone was just released under our playback. WebKit tears its
+    /// audio session down afterwards, which interrupts ours without ever
+    /// reporting an end, so an interruption before this time is our own doing.
+    @ObservationIgnored private var liveHandoverUntil: Date?
+    @ObservationIgnored private var interruptedDuringCapture = false
+    @ObservationIgnored private(set) var handoverRecovery: Task<Void, Never>?
+    /// Waits before each attempt to take the audio back from an ended call.
+    @ObservationIgnored var handoverRetryDelays: [Duration] = [.milliseconds(300), .milliseconds(700), .seconds(1.5)]
+    static let liveHandoverWindow: TimeInterval = 5
+    /// Unmutes playback that started under a Live call; see `muteForLiveHandover`.
+    @ObservationIgnored private(set) var handoverUnmute: Task<Void, Never>?
+    /// The longest to stay silent when the call never lets go: the hang-up's
+    /// own grace period, and a little more.
+    @ObservationIgnored var handoverMuteLimit: Duration = LiveHangUp.toolResultGrace + .seconds(1)
+    /// How long after the microphone is released the interruption may still come.
+    @ObservationIgnored var handoverSettleTime: Duration = .seconds(1)
+    #endif
 
     /// The position is saved every this many seconds while playing, so iOS
     /// ending the app loses at most one skip back. It's also saved whenever
@@ -134,6 +164,74 @@ final class ListenPlayer {
     func removeCapture(_ id: UUID) {
         guard captures.removeValue(forKey: id) != nil else { return }
         disableLivePlayback()
+        guard captures.isEmpty else { return }
+        let interrupted = pausedByInterruption && interruptedDuringCapture
+        interruptedDuringCapture = false
+        guard isPlaying || interrupted else { return }
+        liveHandoverUntil = now().addingTimeInterval(Self.liveHandoverWindow)
+        if engine.muted { unmute(after: handoverSettleTime) }
+        if interrupted { recoverFromLiveHandover() }
+    }
+
+    /// Starting under a Live call: stay silent until the call has let go, or
+    /// the listener hears a blip, a gap, and a second start.
+    private func muteForLiveHandover() {
+        guard !captures.isEmpty, !keepsLiveConnected else { return unmute() }
+        engine.muted = true
+        unmute(after: handoverMuteLimit)
+    }
+
+    private func unmute(after delay: Duration) {
+        handoverUnmute?.cancel()
+        handoverUnmute = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            self?.unmute()
+        }
+    }
+
+    private func unmute() {
+        handoverUnmute?.cancel()
+        handoverUnmute = nil
+        if engine.muted { engine.muted = false }
+    }
+
+    /// Takes the audio back after our own hang-up interrupted it. Doesn't go
+    /// through `resume()`: that would announce new playback and hang up again.
+    /// A pause, stop or other item changes `generation` and wins. If another
+    /// app or a phone call holds the audio, the attempts fail and the normal
+    /// interruption end still resumes.
+    private func recoverFromLiveHandover() {
+        handoverRecovery?.cancel()
+        let attempt = generation
+        let delays = handoverRetryDelays
+        handoverRecovery = Task { [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                guard attempt == self.generation, self.pausedByInterruption,
+                      self.status == .paused, self.loadedID != nil else { self.handoverRecovery = nil; return }
+                self.status = .playing
+                do {
+                    try await self.engine.play(rate: self.rate)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard attempt == self.generation else { self.handoverRecovery = nil; return }
+                    if self.status == .playing { self.status = .paused }
+                    continue
+                }
+                // Interrupted again meanwhile: a newer recovery has taken over.
+                guard !Task.isCancelled else { return }
+                guard attempt == self.generation, self.status == .playing else { self.handoverRecovery = nil; return }
+                self.pausedByInterruption = false
+                self.handoverRecovery = nil
+                self.unmute()
+                listenLog.notice("Listen recovered from the Live hang-up")
+                self.showNowPlaying()
+                return
+            }
+            guard !Task.isCancelled else { return }
+            self?.handoverRecovery = nil
+        }
     }
 
     func enableLivePlayback() async -> Bool {
@@ -218,6 +316,9 @@ final class ListenPlayer {
             guard attempt == generation else { return }
             loadedID = id
             if autoplay {
+                #if os(iOS)
+                muteForLiveHandover()
+                #endif
                 try await engine.play(rate: rate)
                 guard attempt == generation else { return }
                 status = .playing
@@ -258,6 +359,9 @@ final class ListenPlayer {
             // activates reaches the engine and wins.
             let attempt = generation
             status = .playing
+            #if os(iOS)
+            muteForLiveHandover()
+            #endif
             do {
                 try await engine.play(rate: rate)
             } catch {
@@ -457,8 +561,18 @@ final class ListenPlayer {
             pausedByInterruption = true
             savePosition()
             showNowPlaying()
+            #if os(iOS)
+            interruptedDuringCapture = !captures.isEmpty
+            // Nothing is audible while paused; whatever restarts it decides.
+            handoverUnmute?.cancel()
+            if let liveHandoverUntil, now() < liveHandoverUntil { recoverFromLiveHandover() }
+            #endif
         case .interruptionEnded(let shouldResume):
             guard pausedByInterruption else { return }
+            #if os(iOS)
+            // The hang-up's own interruption: recovery decides, whatever iOS suggests.
+            if handoverRecovery != nil { return }
+            #endif
             pausedByInterruption = false
             if shouldResume {
                 let attempt = generation

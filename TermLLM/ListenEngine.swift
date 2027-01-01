@@ -56,6 +56,8 @@ protocol ListenEngine: AnyObject {
     /// Prepares `source`, positioned at `startAt`; throws when it can't play.
     func load(_ source: ListenSource, startAt: TimeInterval) async throws
     var alongsideLive: Bool { get set }
+    /// Plays silently, e.g. while an ending Live call still holds the audio.
+    var muted: Bool { get set }
     func play(rate: Float) async throws
     func pause()
     func seek(to seconds: TimeInterval) async
@@ -160,6 +162,7 @@ final class ListenAudioSessionQueue: @unchecked Sendable {
             try session.setActive(true, options: [])
         } catch {
             let error = error as NSError
+            listenLog.notice("Audio activation refused domain=\(error.domain, privacy: .public) code=\(error.code)")
             guard error.domain == NSOSStatusErrorDomain,
                   error.code == AVAudioSession.ErrorCode.cannotInterruptOthers.rawValue else { throw error }
             // A request arriving from a locked-screen voice conversation runs
@@ -276,6 +279,10 @@ final class AVListenEngine: ListenEngine {
         didSet { if alongsideLive { ownsAudioSession = false } }
     }
     private var ownsAudioSession = false
+    var muted: Bool {
+        get { player.isMuted }
+        set { player.isMuted = newValue }
+    }
     private let observations: ListenEngineObservers
     private var spoken = true
     private var isRemote = false
@@ -314,7 +321,9 @@ final class AVListenEngine: ListenEngine {
             let info = note.userInfo ?? [:]
             let type = (info[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
             let options = (info[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init)
+            let reason = (info[AVAudioSessionInterruptionReasonKey] as? UInt).map(String.init) ?? "none"
             MainActor.assumeIsolated {
+                listenLog.notice("Audio interruption type=\(type.map { String($0.rawValue) } ?? "none", privacy: .public) reason=\(reason, privacy: .public) resume=\(options?.contains(.shouldResume) ?? false) loaded=\(self?.player.currentItem != nil) rate=\(self?.player.rate ?? -1)")
                 guard let self, self.player.currentItem != nil else { return }
                 switch type {
                 case .began: self.onEvent?(.interrupted)
@@ -328,6 +337,7 @@ final class AVListenEngine: ListenEngine {
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
                 .flatMap(AVAudioSession.RouteChangeReason.init)
             MainActor.assumeIsolated {
+                listenLog.notice("Audio route changed reason=\(reason.map { String($0.rawValue) } ?? "none", privacy: .public) rate=\(self?.player.rate ?? -1)")
                 guard let self, self.player.currentItem != nil, reason == .oldDeviceUnavailable else { return }
                 self.onEvent?(.outputLost)
             }
@@ -395,6 +405,7 @@ final class AVListenEngine: ListenEngine {
         // A pause or stop while the session was activating wins.
         guard request == playRequest, player.currentItem != nil else { return }
         player.playImmediately(atRate: rate)
+        listenLog.notice("Audio play rate=\(self.player.rate) status=\(self.player.timeControlStatus.rawValue) live=\(self.alongsideLive)")
     }
 
     func pause() {
@@ -489,7 +500,10 @@ final class AVListenEngine: ListenEngine {
         // helper. No actor task (or main-queue block) is created per KVO event.
         observations.itemKeyValueObservers = [
             item.observe(\.loadedTimeRanges) { _, _ in callbacks.request() },
-            player.observe(\.timeControlStatus) { _, _ in callbacks.request() }
+            player.observe(\.timeControlStatus) { player, _ in
+                listenLog.notice("Audio status=\(player.timeControlStatus.rawValue) waiting=\(player.reasonForWaitingToPlay?.rawValue ?? "none", privacy: .public)")
+                callbacks.request()
+            }
         ]
     }
 

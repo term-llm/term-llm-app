@@ -97,7 +97,8 @@ mini player on iPhone keeps Play/Pause and **×** beside the episode title. Tap
 the title or artwork for the full title, skips, seeking, speed and sleep timer.
 Tap **×** to hide the bar without stopping playback. Starting Music pauses the
 audio queue and vice versa.
-Starting either player normally ends a live voice call.
+Starting either player normally ends a live voice call. On iPhone and iPad, a
+podcast stays silent until the call has released the audio, then plays on.
 
 **Experiment (iPhone/iPad):** Put on headphones, start Live and turn on
 **Podcasts → Pause when I speak** before starting playback. This applies to

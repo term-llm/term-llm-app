@@ -312,6 +312,107 @@ final class LiveHangUpTests: XCTestCase {
         XCTAssertEqual(posts, 1, "the next call uses normal handover")
     }
 
+    /// Seen on an iPhone: the hang-up we ask for releases the microphone, then
+    /// WebKit's session teardown interrupts our audio and never reports an end.
+    func testPlaybackSurvivesItsOwnLiveHangUp() async throws {
+        for interruptedFirst in [false, true] {
+            let engine = FakeListenEngine()
+            let listen = makeListen(engine: engine)
+            let player = listen.player
+            player.handoverRetryDelays = [.milliseconds(5), .milliseconds(5), .milliseconds(5)]
+            let capture = player.addCapture { true }
+            _ = try await listen.add([draft("a")], placement: .now, download: .never)
+            var announced = 0
+            player.willStartPlayback = { announced += 1 }
+            XCTAssertTrue(engine.muted, "silent until the call lets go, or the start is heard twice")
+            // The first attempt finds the audio still held.
+            engine.playErrors = [NSError(domain: NSOSStatusErrorDomain, code: 560557684)]
+            if interruptedFirst {
+                engine.send(.interrupted)
+                XCTAssertNil(player.handoverRecovery, "wait for the call to let go of the audio")
+                player.removeCapture(capture)
+            } else {
+                player.removeCapture(capture)
+                engine.send(.interrupted)
+            }
+            XCTAssertEqual(player.status, .paused)
+            engine.send(.interruptionEnded(shouldResume: false))
+            await player.handoverRecovery?.value
+            XCTAssertTrue(engine.playing)
+            XCTAssertEqual(player.status, .playing)
+            XCTAssertFalse(engine.muted)
+            XCTAssertEqual(announced, 0, "recovering is not new playback and must not hang up again")
+            // A second teardown interruption is recovered too.
+            engine.send(.interrupted)
+            await player.handoverRecovery?.value
+            XCTAssertTrue(engine.playing)
+        }
+    }
+
+    func testPlaybackUnderLiveIsNeverLeftMuted() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        let player = listen.player
+        player.handoverMuteLimit = .milliseconds(5)
+        let capture = player.addCapture { true }
+        _ = try await listen.add([draft("a")], placement: .now, download: .never)
+        XCTAssertTrue(engine.muted)
+        await player.handoverUnmute?.value
+        XCTAssertFalse(engine.muted, "a call that never ends must not silence playback")
+
+        player.handoverMuteLimit = .seconds(60)
+        player.handoverSettleTime = .milliseconds(5)
+        player.pause()
+        try await player.resume()
+        XCTAssertTrue(engine.muted)
+        player.removeCapture(capture)
+        await player.handoverUnmute?.value
+        XCTAssertFalse(engine.muted, "no interruption came")
+
+        // Interrupted under a call and then resumed by the listener after it.
+        let next = player.addCapture { true }
+        player.pause()
+        try await player.resume()
+        engine.send(.interrupted)
+        player.pause()
+        player.removeCapture(next)
+        try await player.resume()
+        XCTAssertFalse(engine.muted)
+        XCTAssertTrue(engine.playing)
+    }
+
+    func testLiveHandoverRecoveryYieldsToPauseAndOtherInterruptions() async throws {
+        let engine = FakeListenEngine()
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let directory = temporaryDirectory()
+        let listen = Listen(store: ListenStore(fileURL: directory.appending(path: "l.json")), engine: engine,
+                            cookies: FakeCookieJar(), server: { testServer }, downloadDirectory: directory,
+                            defaults: isolatedDefaults(), now: { clock })
+        let player = listen.player
+        player.handoverRetryDelays = [.milliseconds(5)]
+        let capture = player.addCapture { true }
+        _ = try await listen.add([draft("a")], placement: .now, download: .never)
+        player.removeCapture(capture)
+        engine.send(.interrupted)
+        let recovery = player.handoverRecovery
+        player.pause()
+        await recovery?.value
+        XCTAssertFalse(engine.playing, "the listener's pause wins")
+
+        // Long after the hang-up it's someone else's interruption.
+        try await player.resume()
+        clock = clock.addingTimeInterval(ListenPlayer.liveHandoverWindow + 1)
+        engine.send(.interrupted)
+        XCTAssertNil(player.handoverRecovery)
+        XCTAssertEqual(player.status, .paused)
+
+        // And a later call ending must not restart what that interruption paused.
+        let later = player.addCapture { true }
+        player.removeCapture(later)
+        XCTAssertNil(player.handoverRecovery)
+        XCTAssertFalse(engine.playing)
+    }
+
     func testLivePlaybackRejectsDictationAmbiguousAndReplacedCapture() async {
         let listen = makeListen()
         let player = listen.player

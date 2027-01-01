@@ -26,8 +26,13 @@ final class FakeListenEngine: ListenEngine {
     }
 
     var alongsideLive = false
+    var muted = false
+
+    /// Thrown by the next plays, one each.
+    var playErrors: [Error] = []
 
     func play(rate: Float) async throws {
+        if !playErrors.isEmpty { throw playErrors.removeFirst() }
         playing = true
         rates.append(rate)
     }
@@ -50,7 +55,10 @@ final class FakeListenEngine: ListenEngine {
         stops += 1
     }
 
-    func send(_ event: ListenEngineEvent) { onEvent?(event) }
+    func send(_ event: ListenEngineEvent) {
+        if event == .interrupted { playing = false }
+        onEvent?(event)
+    }
 }
 
 @MainActor
