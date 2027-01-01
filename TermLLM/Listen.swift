@@ -141,7 +141,7 @@ final class Listen {
     }
 
     /// One Listen and Apple Music at a time: each pauses the other. Either
-    /// starting also ends Live unless the listener opted into sharing this call.
+    /// starting also ends Live unless the podcast is sharing the call (see Settings).
     static func connectToMusic(_ music: MusicPlayer, listen: Listen,
                                notificationCenter: NotificationCenter = .default) {
         music.willStartPlayback = { [weak listen] in

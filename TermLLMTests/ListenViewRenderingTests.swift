@@ -318,8 +318,6 @@ final class ListenViewRenderingTests: XCTestCase {
         let listen = makeListen()
         let player = listen.player
         _ = player.addCapture { true }
-        let enabled = await player.enableLivePlayback()
-        XCTAssertTrue(enabled)
         let episode = ListenDraft(url: URL(string: "https://pod.example/walk.mp3")!,
                                   title: "The Walking Test", artist: "Field Notes", kind: .episode, duration: 365)
         _ = try await listen.add([episode], placement: .now, download: .never)

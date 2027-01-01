@@ -136,11 +136,11 @@ final class ListenAudioSessionQueue: @unchecked Sendable {
         self.session = session
     }
 
-    func activate(spoken: Bool) async throws {
+    func activate(spoken: Bool, alongsideLive: Bool = false) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 do {
-                    try self.activateNow(spoken: spoken)
+                    try self.activateNow(spoken: spoken, alongsideLive: alongsideLive)
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
@@ -154,8 +154,16 @@ final class ListenAudioSessionQueue: @unchecked Sendable {
         queue.async { try? self.session.setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
-    private func activateNow(spoken: Bool) throws {
+    private func activateNow(spoken: Bool, alongsideLive: Bool) throws {
         dispatchPrecondition(condition: .onQueue(queue))
+        if alongsideLive {
+            // WebKit captures in its own process and session. Any session of ours
+            // that doesn't mix (even the default one AVPlayer starts by itself)
+            // interrupts it: the microphone mutes and the call's audio stops.
+            try session.setCategory(.playback, mode: .default, policy: .default, options: [.mixWithOthers])
+            try session.setActive(true, options: [])
+            return
+        }
         let mode: AVAudioSession.Mode = spoken ? .spokenAudio : .default
         try session.setCategory(.playback, mode: mode, policy: .longFormAudio, options: [])
         do {
@@ -176,7 +184,7 @@ final class ListenAudioSessionQueue: @unchecked Sendable {
 #else
 /// Mac apps have no audio session to configure or activate before playing.
 final class ListenAudioSessionQueue: Sendable {
-    func activate(spoken: Bool) async throws {}
+    func activate(spoken: Bool, alongsideLive: Bool = false) async throws {}
     func deactivate() {}
 }
 #endif
@@ -398,10 +406,10 @@ final class AVListenEngine: ListenEngine {
     func play(rate: Float) async throws {
         playRequest += 1
         let request = playRequest
-        // WebKit owns the duplex session. Neither replace it with .playback
-        // nor deactivate it on stop, failed loads or end of queue.
+        // Alongside Live, mix with WebKit's session and never deactivate on
+        // stop, failed loads or end of queue.
         ownsAudioSession = !alongsideLive
-        if ownsAudioSession { try await audioSession.activate(spoken: spoken) }
+        try await audioSession.activate(spoken: spoken, alongsideLive: alongsideLive)
         // A pause or stop while the session was activating wins.
         guard request == playRequest, player.currentItem != nil else { return }
         player.playImmediately(atRate: rate)

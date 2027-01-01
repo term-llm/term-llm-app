@@ -83,11 +83,10 @@ loopback bridge still needs a real-device check.
 
 Mac Music tools control term-llm's in-app player, not the system Music app.
 Media playback and queue controls use the same libraries as the native screens;
-starting playback normally ends a live voice call. The iOS [Pause when I speak
-experiment](APP-GUIDE.md#podcasts-and-other-audio) keeps Live connected during
-`media_*` playback. Speech pauses playback locally. To resume on request, use
-`media_control` with `action: "resume"`. Only the listener can enable the
-experiment, not a tool. Music is unchanged.
+starting Music ends a live voice call. On iOS, `media_*` playback [keeps Live
+connected](APP-GUIDE.md#podcasts-and-other-audio) unless the listener turned
+that off in Settings; on Mac it ends the call. Speech pauses playback locally. To
+resume on request, use `media_control` with `action: "resume"`.
 
 ## Location and directions
 

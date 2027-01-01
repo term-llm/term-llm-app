@@ -171,7 +171,9 @@ final class LivePodcastMic {
         (() => {
           'use strict';
           if (location.origin !== \(literal) || window.__termLLMPodcastMic) return;
-          const devices = navigator.mediaDevices;
+          // Patch the prototype: WebKit may discard the `navigator.mediaDevices`
+          // wrapper, and any property set on it, at the next garbage collection.
+          const devices = window.MediaDevices?.prototype;
           const original = devices?.getUserMedia;
           if (typeof original !== 'function' || typeof WeakRef !== 'function') return;
           // Remember only the page's own input. Never open a mic, clone/stop tracks,

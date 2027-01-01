@@ -97,20 +97,21 @@ mini player on iPhone keeps Play/Pause and **×** beside the episode title. Tap
 the title or artwork for the full title, skips, seeking, speed and sleep timer.
 Tap **×** to hide the bar without stopping playback. Starting Music pauses the
 audio queue and vice versa.
-Starting either player normally ends a live voice call. On iPhone and iPad, a
-podcast stays silent until the call has released the audio, then plays on.
+Starting Apple Music ends a live voice call. On Mac, so does a podcast.
 
-**Experiment (iPhone/iPad):** Put on headphones, start Live and turn on
-**Podcasts → Pause when I speak** before starting playback. This applies to
-one call only. Ask Live to play an episode, then just start talking. The app
-listens for speech locally on the existing Live mic and pauses the episode
-without waiting for a transcript. To continue from there, say “resume the
-podcast” to Live. Resuming by voice requires device tools.
+On iPhone and iPad, podcasts play without ending Live. Ask Live to play an
+episode, then just start talking: the app listens for speech locally on the
+existing Live mic and pauses the episode without waiting for a transcript. To
+continue, say “resume the podcast” to Live (requires device tools).
 
-Your microphone stays on. Nearby voices can trigger a pause, and on speaker
-Live could mistake the episode for instructions. Turning off the switch,
-losing capture or losing speech detection pauses playback and clears the
-opt-in. Starting Apple Music still ends Live.
+Use headphones. Your microphone stays on, nearby voices can trigger a pause,
+and on speaker Live could mistake the episode for instructions. Ending the call
+or losing speech detection pauses playback; press Play to continue. Bluetooth
+headphones use call-quality audio while the mic is on.
+
+Turn off **Settings → Keep Live on during podcasts** to have podcasts end the
+call instead. The episode then stays silent until the call has released the
+audio. This also happens when the app can't confirm a Live call owns the mic.
 
 Use **Download for offline** to save an episode. Interrupted downloads can
 resume after relaunch. Playback-only caching stays bounded ahead of playback;

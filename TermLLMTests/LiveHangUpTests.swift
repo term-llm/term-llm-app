@@ -114,7 +114,7 @@ final class LiveHangUpTests: XCTestCase {
     }
 
     #if os(iOS)
-    func testOptedInMCPPodcastKeepsVoiceThroughUploadPauseAndResume() async throws {
+    func testMCPPodcastKeepsVoiceThroughUploadPauseAndResume() async throws {
         try await exercisePodcastHandover(keepLive: true)
     }
     #endif
@@ -173,8 +173,6 @@ final class LiveHangUpTests: XCTestCase {
             _ = listen.player.addCapture(mic: LivePodcastMic(view)) {
                 (try? await view.evaluateJavaScript("window.__termLLMPodcastMic.available()") as? Bool) == true
             }
-            let enabled = await listen.player.enableLivePlayback()
-            XCTAssertTrue(enabled)
         }
         #endif
         _ = try await js(view, "window.slowResult = document.modelContext.executeTool('slow', {}); return true")
@@ -234,13 +232,15 @@ final class LiveHangUpTests: XCTestCase {
     // ports are doubles: no mic permissions, network transcription or buttons.
     private static let micFixture = """
     window.micRequests = window.closedMeters = 0;
-    Object.defineProperty(navigator, 'mediaDevices', {value: {
+    window.MediaDevices = class {
       async getUserMedia() {
         window.micRequests++;
         const track = Object.assign(new EventTarget(), {readyState: 'live', enabled: true, muted: false});
         return {track, getAudioTracks() { return [track]; }};
       }
-    }});
+    };
+    // WebKit hands out a fresh wrapper after garbage collection.
+    Object.defineProperty(navigator, 'mediaDevices', {get: () => new MediaDevices()});
     window.AudioContext = class {
       get currentTime() { return performance.now() / 1000; }
       async resume() {}
@@ -274,7 +274,7 @@ final class LiveHangUpTests: XCTestCase {
     };
     """
 
-    func testPodcastOptInIsForOneCaptureAndPreservesPositionAndQueue() async throws {
+    func testPodcastSharesEachLiveCallByDefaultAndPreservesPositionAndQueue() async throws {
         let engine = FakeListenEngine()
         let listen = makeListen(engine: engine)
         let player = listen.player
@@ -288,8 +288,6 @@ final class LiveHangUpTests: XCTestCase {
         Listen.connectToMusic(music, listen: listen, notificationCenter: center)
         let capture = player.addCapture { true }
         XCTAssertFalse(player.keepsLiveConnected)
-        let enabled = await player.enableLivePlayback()
-        XCTAssertTrue(enabled)
         let items = try await listen.add([draft("first"), draft("second")], placement: .now, download: .never)
         XCTAssertTrue(engine.alongsideLive)
         engine.currentTime = 123
@@ -308,8 +306,33 @@ final class LiveHangUpTests: XCTestCase {
         XCTAssertFalse(player.canOfferLivePlayback)
         _ = player.addCapture { true }
         try await player.resume()
+        XCTAssertTrue(player.keepsLiveConnected, "the next call is shared too")
+        XCTAssertEqual(posts, 0)
+        player.allowsLivePlayback = false
+        XCTAssertFalse(engine.playing)
         XCTAssertFalse(player.keepsLiveConnected)
-        XCTAssertEqual(posts, 1, "the next call uses normal handover")
+        try await player.resume()
+        XCTAssertTrue(engine.playing)
+        XCTAssertFalse(player.keepsLiveConnected)
+        XCTAssertEqual(posts, 1, "turned off in Settings: normal handover")
+    }
+
+    func testLivePlaybackSettingPersists() {
+        let defaults = isolatedDefaults()
+        let player = makeListen(defaults: defaults).player
+        XCTAssertTrue(player.allowsLivePlayback)
+        player.allowsLivePlayback = false
+        XCTAssertFalse(makeListen(defaults: defaults).player.allowsLivePlayback)
+    }
+
+    func testPauseWhileCheckingForALiveCallWins() async throws {
+        let engine = FakeListenEngine()
+        let listen = makeListen(engine: engine)
+        let player = listen.player
+        _ = player.addCapture { [weak player] in player?.pause(); return true }
+        _ = try await listen.add([draft("a")], placement: .now, download: .never)
+        XCTAssertFalse(engine.playing)
+        XCTAssertFalse(player.keepsLiveConnected)
     }
 
     /// Seen on an iPhone: the hang-up we ask for releases the microphone, then
@@ -319,6 +342,7 @@ final class LiveHangUpTests: XCTestCase {
             let engine = FakeListenEngine()
             let listen = makeListen(engine: engine)
             let player = listen.player
+            player.allowsLivePlayback = false
             player.handoverRetryDelays = [.milliseconds(5), .milliseconds(5), .milliseconds(5)]
             let capture = player.addCapture { true }
             _ = try await listen.add([draft("a")], placement: .now, download: .never)
@@ -353,6 +377,7 @@ final class LiveHangUpTests: XCTestCase {
         let engine = FakeListenEngine()
         let listen = makeListen(engine: engine)
         let player = listen.player
+        player.allowsLivePlayback = false
         player.handoverMuteLimit = .milliseconds(5)
         let capture = player.addCapture { true }
         _ = try await listen.add([draft("a")], placement: .now, download: .never)
@@ -389,6 +414,7 @@ final class LiveHangUpTests: XCTestCase {
                             cookies: FakeCookieJar(), server: { testServer }, downloadDirectory: directory,
                             defaults: isolatedDefaults(), now: { clock })
         let player = listen.player
+        player.allowsLivePlayback = false
         player.handoverRetryDelays = [.milliseconds(5)]
         let capture = player.addCapture { true }
         _ = try await listen.add([draft("a")], placement: .now, download: .never)
@@ -413,17 +439,21 @@ final class LiveHangUpTests: XCTestCase {
         XCTAssertFalse(engine.playing)
     }
 
-    func testLivePlaybackRejectsDictationAmbiguousAndReplacedCapture() async {
+    func testLivePlaybackRejectsDictationAmbiguousAndReplacedCapture() async throws {
         let listen = makeListen()
         let player = listen.player
         let dictation = player.addCapture { false }
-        let first = await player.enableLivePlayback()
-        XCTAssertFalse(first)
+        _ = try await listen.add([draft("a")], placement: .now, download: .never)
+        XCTAssertFalse(player.keepsLiveConnected)
+        player.pause()
         let call = player.addCapture { true }
         XCTAssertFalse(player.canOfferLivePlayback)
+        try await player.resume()
+        XCTAssertFalse(player.keepsLiveConnected, "two microphones: no clear owner")
+        player.pause()
         player.removeCapture(dictation)
-        let enabled = await player.enableLivePlayback()
-        XCTAssertTrue(enabled)
+        try await player.resume()
+        XCTAssertTrue(player.keepsLiveConnected)
         _ = player.addCapture { [weak player] in
             // Simulate another web view opening its microphone while JS replies.
             _ = player?.addCapture { true }
@@ -431,8 +461,8 @@ final class LiveHangUpTests: XCTestCase {
         }
         XCTAssertFalse(player.keepsLiveConnected)
         player.removeCapture(call)
-        let stale = await player.enableLivePlayback()
-        XCTAssertFalse(stale)
+        try await player.resume()
+        XCTAssertFalse(player.keepsLiveConnected)
     }
 
     func testAppleMusicStillEndsLiveDuringPodcastExperiment() async throws {
@@ -444,9 +474,8 @@ final class LiveHangUpTests: XCTestCase {
         defer { center.removeObserver(token) }
         Listen.connectToMusic(music, listen: listen, notificationCenter: center)
         _ = listen.player.addCapture { true }
-        let enabled = await listen.player.enableLivePlayback()
-        XCTAssertTrue(enabled)
         _ = try await listen.add([draft("episode")], placement: .now, download: .never)
+        XCTAssertTrue(listen.player.keepsLiveConnected)
         try await music.play([track("1")])
         await fulfillment(of: [end], timeout: 1)
         XCTAssertFalse(listen.player.isPlaying)

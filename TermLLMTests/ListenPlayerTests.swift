@@ -904,7 +904,7 @@ final class ListenAudioSessionTests: XCTestCase {
     }
 
     #if os(iOS)
-    func testLivePlaybackLeavesWebKitAudioAloneEvenAfterOrdinaryPlayback() async throws {
+    func testLivePlaybackMixesWithWebKitAudioEvenAfterOrdinaryPlayback() async throws {
         let session = FakeListenAudioSession()
         let engine = AVListenEngine(audioSession: session)
         try await engine.play(rate: 1)
@@ -918,8 +918,8 @@ final class ListenAudioSessionTests: XCTestCase {
         engine.alongsideLive = false
         // A normal activation also drains the serial session queue.
         try await engine.play(rate: 1)
-        XCTAssertEqual(session.categoryOptions, [[], []])
-        XCTAssertEqual(session.activeCalls, [true, true])
+        XCTAssertEqual(session.categoryOptions, [[], [.mixWithOthers], [.mixWithOthers], []])
+        XCTAssertEqual(session.activeCalls, [true, true, true, true], "never deactivated under Live")
     }
 
     func testNormalPlaybackDoesNotMix() async throws {
@@ -1001,8 +1001,10 @@ private final class FakeListenAudioSession: ListenAudioSession, @unchecked Senda
                      policy: AVAudioSession.RouteSharingPolicy, options: AVAudioSession.CategoryOptions) throws {
         if Thread.isMainThread { calledOnMainThread = true }
         XCTAssertEqual(category, .playback)
-        XCTAssertEqual(mode, .spokenAudio)
-        XCTAssertEqual(policy, .longFormAudio)
+        // Alongside Live: as verified on an iPhone next to a WebKit microphone.
+        let live = policy == .default
+        XCTAssertEqual(mode, live ? .default : .spokenAudio)
+        XCTAssertEqual(policy, live ? .default : .longFormAudio)
         categoryOptions.append(options)
     }
 

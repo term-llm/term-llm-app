@@ -108,6 +108,9 @@ final class ListenPlayer {
         self.nowPlaying = nowPlaying
         self.defaults = defaults
         self.now = now
+        #if os(iOS)
+        allowsLivePlayback = defaults.object(forKey: Self.livePlaybackKey) as? Bool ?? true
+        #endif
         let saved = defaults.float(forKey: Self.rateKey)
         rate = saved > 0 ? saved : 1
         if let raw = defaults.string(forKey: Self.currentKey), let id = UUID(uuidString: raw),
@@ -144,6 +147,14 @@ final class ListenPlayer {
         didSet { engine.alongsideLive = keepsLiveConnected }
     }
     #if os(iOS)
+    static let livePlaybackKey = "listen.livePlayback"
+    /// Settings: play podcasts without hanging up Live. On unless turned off.
+    var allowsLivePlayback: Bool {
+        didSet {
+            defaults.set(allowsLivePlayback, forKey: Self.livePlaybackKey)
+            if !allowsLivePlayback { disableLivePlayback() }
+        }
+    }
     private struct Capture {
         let mic: LivePodcastMic?
         let isLive: @MainActor () async -> Bool
@@ -152,8 +163,8 @@ final class ListenPlayer {
     @ObservationIgnored private var speechMonitor: LivePodcastMic?
     var canOfferLivePlayback: Bool { captures.count == 1 }
 
-    /// One grant belongs to one uninterrupted WebKit microphone capture. No
-    /// persistence, no automatic opt-in and no ambiguous multi-window owner.
+    /// One grant belongs to one uninterrupted WebKit microphone capture, made
+    /// when playback starts. No ambiguous multi-window owner.
     func addCapture(mic: LivePodcastMic? = nil, isLive: @escaping @MainActor () async -> Bool) -> UUID {
         disableLivePlayback()
         let id = UUID()
@@ -234,13 +245,16 @@ final class ListenPlayer {
         }
     }
 
-    func enableLivePlayback() async -> Bool {
-        guard canOfferLivePlayback, let (id, capture) = captures.first, !isPlaying,
-              await capture.isLive(), !Task.isCancelled, canOfferLivePlayback, captures[id] != nil,
-              !isPlaying else { return false }
+    /// Shares the current call's audio if the setting allows it. Otherwise
+    /// (dictation, two open microphones) playback takes the normal handover.
+    private func shareLiveCall(for attempt: Int) async {
+        guard allowsLivePlayback, !keepsLiveConnected, canOfferLivePlayback, let (id, capture) = captures.first else { return }
+        let isLive = await capture.isLive()
+        guard attempt == generation, allowsLivePlayback, canOfferLivePlayback, captures[id] != nil else { return }
+        listenLog.notice("Listen alongside Live: \(isLive)")
+        guard isLive else { return }
         speechMonitor = capture.mic
         keepsLiveConnected = true
-        return true
     }
 
     func disableLivePlayback() {
@@ -261,7 +275,7 @@ final class ListenPlayer {
                 self.pause()
             } else {
                 self.disableLivePlayback()
-                self.notice = "Podcast paused. Live speech detection stopped. Turn on “Pause when I speak” again before resuming to keep the call connected."
+                self.notice = "Podcast paused. Live speech detection stopped."
             }
         }
     }
@@ -291,10 +305,16 @@ final class ListenPlayer {
     private func load(_ id: UUID, from start: TimeInterval?, source given: ListenSource? = nil,
                       autoplay: Bool = true, handoffSeek: Int? = nil) async throws {
         guard let item = store.item(id) else { throw ListenError.notFound(id.uuidString) }
-        if autoplay { willStartPlayback?() }
-        if let currentID, currentID != id, loadedID == currentID { savePosition() }
         generation += 1
         let attempt = generation
+        if autoplay {
+            #if os(iOS)
+            await shareLiveCall(for: attempt)
+            guard attempt == generation else { return }
+            #endif
+            willStartPlayback?()
+        }
+        if let currentID, currentID != id, loadedID == currentID { savePosition() }
         setCurrent(id)
         barHidden = false
         notice = nil
@@ -354,6 +374,10 @@ final class ListenPlayer {
             let beforeSwitch = generation
             if await switchToDownload(at: engine.currentTime, autoplay: true) { return }
             guard beforeSwitch == generation else { return }
+            #if os(iOS)
+            await shareLiveCall(for: beforeSwitch)
+            guard beforeSwitch == generation, status == .paused else { return }
+            #endif
             willStartPlayback?()
             // Playing as soon as asked, so a pause while the audio session
             // activates reaches the engine and wins.

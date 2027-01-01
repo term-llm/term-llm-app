@@ -1121,6 +1121,9 @@ struct ContentView: View {
                 if !aggregate.sources.isEmpty {
                     voiceShortcutSection
                     deviceToolsSection
+                    #if os(iOS)
+                    livePodcastsSection
+                    #endif
                 }
                 if AppPlatform.isMac {
                     desktopChatAppearanceSection
@@ -1243,6 +1246,20 @@ struct ContentView: View {
             .accessibilityIdentifier("settings.connections")
         }
     }
+
+    #if os(iOS)
+    private var livePodcastsSection: some View {
+        Section {
+            Toggle("Keep Live on during podcasts", isOn: Binding(
+                get: { listen.player.allowsLivePlayback }, set: { listen.player.allowsLivePlayback = $0 }))
+                .accessibilityIdentifier("settings.livePodcasts")
+        } header: {
+            Text("Podcasts")
+        } footer: {
+            Text("Speak to pause, then say “resume the podcast”. Best with headphones, so Live doesn’t hear the episode. When off, playing a podcast ends the call.")
+        }
+    }
+    #endif
 
     /// One agent across all connections. Choosing it never switches the chat;
     /// only running the shortcut does.
